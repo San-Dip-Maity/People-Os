@@ -13,8 +13,11 @@ import { toast } from "@/components/ui/toast";
 export default function SettingsPage() {
   const [saved, setSaved] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
-  const [tenantName, setTenantName] = React.useState("Acme Global Technologies (HQ)");
-  const [hq, setHq] = React.useState("Dubai Internet City, UAE");
+  const [initialLoading, setInitialLoading] = React.useState(true);
+  const [tenantName, setTenantName] = React.useState("");
+  const [tenantSlug, setTenantSlug] = React.useState("");
+  const [hq, setHq] = React.useState("");
+  const [timezone, setTimezone] = React.useState("UTC");
   const [currency, setCurrency] = React.useState("USD");
 
   React.useEffect(() => {
@@ -24,14 +27,20 @@ export default function SettingsPage() {
         if (res.ok) {
           const data = await res.json();
           if (data.tenant) {
-            setTenantName(data.tenant.name);
-            if (data.tenant.settings?.currency) {
-              setCurrency(data.tenant.settings.currency);
-            }
+            setTenantName(data.tenant.name || "");
+            setTenantSlug(data.tenant.slug || "");
+            setHq(data.tenant.settings?.hq || "");
+            setTimezone(data.tenant.settings?.timezone || "UTC");
+            setCurrency(data.tenant.settings?.currency || "USD");
           }
+        } else {
+          toast.error("Access Denied", "Unable to load organization settings.");
         }
       } catch (err) {
         console.error("Failed to load settings:", err);
+        toast.error("Network Error", "Could not load organization settings.");
+      } finally {
+        setInitialLoading(false);
       }
     }
     loadSettings();
@@ -39,6 +48,7 @@ export default function SettingsPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (initialLoading || loading) return;
     setLoading(true);
 
     try {
@@ -47,12 +57,13 @@ export default function SettingsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: tenantName,
+          hq,
           currency,
-          timezone: "Asia/Dubai",
+          timezone,
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         toast.error("Save Failed", data.error || "Failed to persist tenant settings to database.");
@@ -122,9 +133,11 @@ export default function SettingsPage() {
                   Tenant Domain Slug
                 </label>
                 <input
+                  id="settings-slug"
                   type="text"
                   disabled
-                  defaultValue="acme-global"
+                  value={tenantSlug}
+                  placeholder="Loading..."
                   className="w-full px-3 py-2 rounded-lg border border-[#EEEEEE] dark:border-[#163854] bg-zinc-100 dark:bg-zinc-900 text-zinc-500 font-mono focus:outline-none cursor-not-allowed"
                 />
               </div>

@@ -522,10 +522,10 @@ export default function LandingPage() {
                 Compliance & Legal
               </h4>
               <ul className="space-y-2 text-supporting text-[#c2d3e0]">
-                <li><span>SOC2 Type II Ready</span></li>
-                <li><span>GDPR Compliant</span></li>
+                <li><span>Role-Based Access Control</span></li>
+                <li><span>Privacy Export Ready</span></li>
                 <li><span>Tenant Scoped Data</span></li>
-                <li><span>256-Bit SSL Encryption</span></li>
+                <li><span>Hashed Sessions &amp; Passwords</span></li>
               </ul>
             </div>
           </div>
@@ -535,9 +535,8 @@ export default function LandingPage() {
               &copy; 2026 PeopleOS Platform Inc. All rights reserved.
             </div>
             <div className="flex items-center gap-6 mt-4 sm:mt-0">
-              <a href="#" className="hover:text-white">Privacy Policy</a>
-              <a href="#" className="hover:text-white">Terms of Service</a>
-              <a href="#" className="hover:text-white">Security Whitepaper</a>
+              <Link href="/privacy" className="hover:text-white">Privacy Policy</Link>
+              <Link href="/terms" className="hover:text-white">Terms of Service</Link>
             </div>
           </div>
         </div>

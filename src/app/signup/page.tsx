@@ -313,13 +313,13 @@ export default function SignupPage() {
                 />
                 <span className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] leading-snug">
                   I agree to the{" "}
-                  <a href="#" className="text-[#167D8D] dark:text-[#B9E4E8] hover:underline font-semibold">
+                  <Link href="/terms" className="text-[#167D8D] dark:text-[#B9E4E8] hover:underline font-semibold">
                     Terms of Service
-                  </a>{" "}
+                  </Link>{" "}
                   and{" "}
-                  <a href="#" className="text-[#167D8D] dark:text-[#B9E4E8] hover:underline font-semibold">
+                  <Link href="/privacy" className="text-[#167D8D] dark:text-[#B9E4E8] hover:underline font-semibold">
                     Privacy Policy
-                  </a>
+                  </Link>
                   , and confirm I am authorized to register this organization.
                 </span>
               </label>

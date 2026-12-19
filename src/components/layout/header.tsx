@@ -25,22 +25,35 @@ import { cn } from "@/lib/utils";
 import { navigationConfig } from "@/config/navigation";
 import { toast } from "@/components/ui/toast";
 
+interface HeaderMembership {
+  tenantId: string;
+  tenantName: string;
+  role: string;
+}
+
 interface HeaderProps {
   onMenuToggle?: () => void;
   activeOrgName?: string;
+  activeTenantId?: string;
+  memberships?: HeaderMembership[];
   onOrgChange?: (org: string) => void;
   userName?: string;
+  userEmail?: string;
   userRole?: string;
 }
 
 export function Header({
   onMenuToggle,
-  activeOrgName: initialOrg = "Acme Technologies Global (UAE HQ)",
-  userName = "Alex Morgan",
-  userRole = "HR Administrator",
+  activeOrgName: initialOrg = "PeopleOS Organization",
+  activeTenantId,
+  memberships,
+  userName = "User",
+  userEmail = "",
+  userRole = "EMPLOYEE",
 }: HeaderProps) {
   const router = useRouter();
-  const [activeOrg, setActiveOrg] = React.useState(initialOrg);
+  const [selectedOrgOverride, setSelectedOrgOverride] = React.useState<string | null>(null);
+  const activeOrg = selectedOrgOverride ?? initialOrg;
   const [orgOpen, setOrgOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
   const [notificationOpen, setNotificationOpen] = React.useState(false);
@@ -51,56 +64,74 @@ export function Header({
   const profileRef = React.useRef<HTMLDivElement>(null);
   const notifRef = React.useRef<HTMLDivElement>(null);
 
-  const [notifications, setNotifications] = React.useState([
-    {
-      id: "1",
-      title: "New Leave Application",
-      description: "Sarah Connor requested 5 days Annual Leave",
-      time: "10m ago",
-      read: false,
-      icon: Calendar,
-      link: "/leave",
-    },
-    {
-      id: "2",
-      title: "Payroll Batch Pending Approval",
-      description: "October 2026 UAE Payroll cycle is ready for sign-off",
-      time: "1h ago",
-      read: false,
-      icon: DollarSign,
-      link: "/payroll",
-    },
-    {
-      id: "3",
-      title: "New Employee Onboarded",
-      description: "Rajesh Kumar joined Engineering (EMP-0102)",
-      time: "3h ago",
-      read: true,
-      icon: UserCheck,
-      link: "/employees",
-    },
-  ]);
+  const [notifications, setNotifications] = React.useState<
+    Array<{
+      id: string;
+      title: string;
+      description: string;
+      time: string;
+      read: boolean;
+      icon: typeof Calendar;
+      link: string;
+    }>
+  >([]);
 
-  const organizations = [
-    {
-      id: "1",
-      name: "Acme Technologies Global (UAE HQ)",
-      legalEntity: "Acme Holdings UAE Ltd",
-      location: "Dubai, UAE",
-    },
-    {
-      id: "2",
-      name: "Acme Technologies India Pvt Ltd",
-      legalEntity: "Acme India Tech Services Pvt Ltd",
-      location: "Bengaluru, India",
-    },
-    {
-      id: "3",
-      name: "Acme Americas Delaware Corp",
-      legalEntity: "Acme US Inc",
-      location: "New York, USA",
-    },
-  ];
+  React.useEffect(() => {
+    let active = true;
+    fetch("/api/notifications?limit=5")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.notifications) return;
+        setNotifications(
+          data.notifications.map(
+            (n: {
+              id: string;
+              title: string;
+              description: string;
+              isRead: boolean;
+              category: string;
+              link?: string | null;
+              createdAt: string;
+            }) => ({
+              id: n.id,
+              title: n.title,
+              description: n.description,
+              time: new Date(n.createdAt).toISOString().slice(0, 10),
+              read: n.isRead,
+              icon:
+                n.category === "PAYROLL"
+                  ? DollarSign
+                  : n.category === "APPROVALS"
+                    ? Calendar
+                    : UserCheck,
+              link: n.link || "/notifications",
+            })
+          )
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeTenantId]);
+
+  const organizations = (
+    memberships && memberships.length > 0
+      ? memberships.map((m) => ({
+          id: m.tenantId,
+          name: m.tenantName,
+          legalEntity: m.role,
+          location: "Active Membership",
+        }))
+      : [
+          {
+            id: activeTenantId || "current",
+            name: activeOrg,
+            legalEntity: userRole,
+            location: "Active Workspace",
+          },
+        ]
+  );
 
   // Close dropdowns on outside click
   React.useEffect(() => {
@@ -136,21 +167,62 @@ export function Header({
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const markAllAsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-    toast.info("Notifications Cleared", "All notification alerts marked as read.");
+  const markAllAsRead = async () => {
+    try {
+      const res = await fetch("/api/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ all: true }),
+      });
+      if (!res.ok) {
+        toast.error("Update Failed", "Unable to mark notifications as read.");
+        return;
+      }
+      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+      toast.info("Notifications Cleared", "All notification alerts marked as read.");
+    } catch {
+      toast.error("Network Error", "Unable to update notifications.");
+    }
   };
 
   const handleSignOut = async () => {
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      const res = await fetch("/api/auth/logout", { method: "POST" });
+      if (!res.ok) {
+        toast.error("Sign Out Failed", "Could not terminate session. Please retry.");
+        return;
+      }
       toast.info("Signed Out", "Your session has been terminated.");
+      setProfileOpen(false);
+      router.push("/login");
+      router.refresh();
     } catch {
-      // ignore
+      toast.error("Network Error", "Could not reach server to sign out.");
     }
-    setProfileOpen(false);
-    router.push("/login");
-    router.refresh();
+  };
+
+  const handleSwitchOrg = async (orgId: string, orgName: string) => {
+    setOrgOpen(false);
+    if (!orgId || orgId === "current" || orgId === activeTenantId) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/auth/switch-tenant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tenantId: orgId }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error("Switch Failed", data.error || "Unable to switch organization.");
+        return;
+      }
+      setSelectedOrgOverride(orgName);
+      toast.success("Organization Switched", `Now viewing ${orgName}.`);
+      router.refresh();
+    } catch {
+      toast.error("Network Error", "Unable to switch organization.");
+    }
   };
 
   // Search filtered items
@@ -198,10 +270,7 @@ export function Header({
                   return (
                     <button
                       key={org.id}
-                      onClick={() => {
-                        setActiveOrg(org.name);
-                        setOrgOpen(false);
-                      }}
+                      onClick={() => handleSwitchOrg(org.id, org.name)}
                       className={cn(
                         "w-full px-3.5 py-2.5 text-left flex items-start justify-between gap-2 hover:bg-[#EEEEEE] dark:hover:bg-[#12334f] transition-colors",
                         isSelected && "bg-[#e8f4f6] dark:bg-[#12334f]"
@@ -371,7 +440,7 @@ export function Header({
                   {userName}
                 </p>
                 <p className="text-[11px] text-[#4a6173] dark:text-[#8ca3b5] truncate">
-                  alex.morgan@acmetech.com
+                  {userEmail || "Signed in user"}
                 </p>
                 <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-[#B9E4E8] text-[#071B2B]">
                   {userRole}

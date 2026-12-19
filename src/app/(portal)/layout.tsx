@@ -13,18 +13,25 @@ export default async function PortalLayout({
   const session = await getCurrentSession();
 
   if (!session) {
-    redirect("/login");
+    // Route through GET-safe cookie clearer to break stale-cookie <-> middleware redirect loops
+    redirect("/api/auth/clear-session");
   }
 
+  const activeMembership = session.activeMembership;
   const currentUser = {
     id: session.user.id,
-    name: `${session.user.firstName} ${session.user.lastName}`,
+    name: `${session.user.firstName} ${session.user.lastName}`.trim(),
     email: session.user.email,
     role:
-      session.user.memberships[0]?.role ||
+      activeMembership?.role ||
       (session.user.isSuperAdmin ? "SUPER_ADMIN" : "EMPLOYEE"),
-    organization:
-      session.user.memberships[0]?.tenant?.name || "PeopleOS Organization",
+    organization: activeMembership?.tenant?.name || "PeopleOS Organization",
+    activeTenantId: activeMembership?.tenantId || null,
+    memberships: session.user.memberships.map((m) => ({
+      tenantId: m.tenantId,
+      tenantName: m.tenant.name,
+      role: m.role,
+    })),
   };
 
   return <AppShell user={currentUser}>{children}</AppShell>;

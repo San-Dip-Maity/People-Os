@@ -1,170 +1,258 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  isErrorResponse,
+  mapPrismaError,
+  nextTenantCode,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
 
-export async function GET() {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+const createOrgItemSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("ENTITY"),
+    name: z.string().trim().min(2).max(160),
+    jurisdiction: z.string().trim().min(2).max(120),
+    regNumber: z.string().trim().max(80).optional(),
+    currency: z.string().trim().min(3).max(8).optional().default("USD"),
+    statutoryScheme: z.string().trim().max(200).optional(),
+  }),
+  z.object({
+    type: z.literal("LOCATION"),
+    name: z.string().trim().min(2).max(160),
+    address: z.string().trim().max(300).optional(),
+    timezone: z.string().trim().min(2).max(64).optional().default("UTC"),
+    calendarCode: z.string().trim().min(2).max(12).optional().default("GLOBAL"),
+    shiftLabel: z.string().trim().max(100).optional().default("General (09:00 - 18:00)"),
+  }),
+  z.object({
+    type: z.literal("DEPARTMENT"),
+    name: z.string().trim().min(2).max(120),
+    leadName: z.string().trim().max(120).optional(),
+  }),
+  z.object({
+    type: z.literal("DESIGNATION"),
+    title: z.string().trim().min(2).max(120),
+    grade: z.string().trim().max(40).optional(),
+  }),
+]);
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+export async function GET(req: Request) {
+  const ctx = await requireApiContext(req, { permission: "organization:read" });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
-    const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      include: {
-        employees: {
-          select: {
-            id: true,
-            code: true,
-            name: true,
-            department: true,
-            designation: true,
-            legalEntity: true,
-            workLocation: true,
-            status: true,
-          },
-        },
-      },
-    });
-
-    const entities = [
-      {
-        id: "ENT-UAE",
-        name: "Acme Holdings UAE Ltd",
-        jurisdiction: "Dubai, United Arab Emirates",
-        regNumber: "DMCC-894102",
-        currency: "AED",
-        statutoryScheme: "UAE Wage Protection System (WPS) & DIFC Gratuity",
-        employeesCount: tenant?.employees.filter((e) => e.legalEntity.includes("UAE")).length || 2,
-      },
-      {
-        id: "ENT-USA",
-        name: "Acme Americas Delaware Corp",
-        jurisdiction: "Delaware, United States",
-        regNumber: "DE-7489104",
-        currency: "USD",
-        statutoryScheme: "US FICA, State Unemployment & Federal Compliance",
-        employeesCount: tenant?.employees.filter((e) => e.legalEntity.includes("Americas") || e.legalEntity.includes("USA")).length || 1,
-      },
-      {
-        id: "ENT-IND",
-        name: "Acme Technologies India Pvt Ltd",
-        jurisdiction: "Karnataka, India",
-        regNumber: "U72200KA2021PTC148902",
-        currency: "INR",
-        statutoryScheme: "Employees' Provident Fund (EPF) & Gratuity Trust",
-        employeesCount: tenant?.employees.filter((e) => e.legalEntity.includes("India")).length || 2,
-      },
-    ];
-
-    const locations = [
-      {
-        id: "LOC-DXB",
-        name: "Dubai Internet City Campus",
-        address: "Building 4, DIC, Dubai, UAE",
-        timezone: "Asia/Dubai (UTC+04:00)",
-        calendar: "UAE Statutory & Islamic Holidays",
-        shifts: "General (09:00 - 18:00 GST)",
-      },
-      {
-        id: "LOC-BLR",
-        name: "Bengaluru Tech Park (India Development Center)",
-        address: "Embassy Manyata Business Park, Outer Ring Rd, Bengaluru",
-        timezone: "Asia/Kolkata (UTC+05:30)",
-        calendar: "India National & Karnataka Gazetted Holidays",
-        shifts: "General (09:30 - 18:30 IST)",
-      },
-      {
-        id: "LOC-NYC",
-        name: "New York Global Hub & Remote",
-        address: "One World Trade Center, New York, NY 10007",
-        timezone: "America/New_York (UTC-05:00)",
-        calendar: "US Federal Statutory Holidays",
-        shifts: "Flexible / Core (10:00 - 16:00 EST)",
-      },
-    ];
-
-    const departments = [
-      { name: "Engineering & Technology", lead: "Marcus Vance", count: 48 },
-      { name: "Human Capital & People Operations", lead: "Alex Morgan", count: 12 },
-      { name: "Finance, Tax & Statutory Compliance", lead: "Aisha Al-Mansoor", count: 18 },
-      { name: "Product & User Experience", lead: "Elena Rostova", count: 24 },
-      { name: "Operations & Global Mobility", lead: "Rajesh Kumar", count: 16 },
-    ];
-
-    const transfers = [
-      {
-        id: "TRF-01",
-        employee: "Rajesh Kumar (EMP-0102)",
-        from: "Dubai Internet City Campus",
-        to: "Bengaluru Tech Park",
-        legalEntity: "Acme Holdings UAE Ltd (Unchanged Contract)",
-        effectiveDate: "2026-11-10",
-        calendarChange: "Reassigned to India Gazetted Calendar",
-        status: "APPROVED_ACTIVE",
-      },
-      {
-        id: "TRF-02",
-        employee: "Daniel Lee (EMP-0103)",
-        from: "New York Hub",
-        to: "Remote (APAC Hub)",
-        legalEntity: "Acme Americas Delaware Corp",
-        effectiveDate: "2026-12-01",
-        calendarChange: "Assigned Global Floating Calendar",
-        status: "SCHEDULED",
-      },
-    ];
-
-    return NextResponse.json({
-      success: true,
+    const [
       entities,
       locations,
       departments,
+      designations,
       transfers,
+      entityCounts,
+      departmentCounts,
+    ] = await Promise.all([
+      prisma.legalEntity.findMany({
+        where: { tenantId: ctx.tenantId, isActive: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.workLocation.findMany({
+        where: { tenantId: ctx.tenantId, isActive: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.department.findMany({
+        where: { tenantId: ctx.tenantId, isActive: true },
+        orderBy: { name: "asc" },
+      }),
+      prisma.designation.findMany({
+        where: { tenantId: ctx.tenantId, isActive: true },
+        orderBy: { title: "asc" },
+      }),
+      prisma.employmentEvent.findMany({
+        where: { tenantId: ctx.tenantId, type: "TRANSFER" },
+        orderBy: { createdAt: "desc" },
+        take: 25,
+        include: {
+          employee: { select: { name: true, code: true } },
+        },
+      }),
+      prisma.employee.groupBy({
+        by: ["legalEntity"],
+        where: { tenantId: ctx.tenantId },
+        _count: { _all: true },
+      }),
+      prisma.employee.groupBy({
+        by: ["department"],
+        where: { tenantId: ctx.tenantId },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const entityCountMap = new Map(
+      entityCounts.map((c) => [c.legalEntity, c._count._all])
+    );
+    const deptCountMap = new Map(
+      departmentCounts.map((c) => [c.department, c._count._all])
+    );
+
+    return NextResponse.json({
+      success: true,
+      entities: entities.map((e) => ({
+        id: e.id,
+        code: e.code,
+        name: e.name,
+        jurisdiction: e.jurisdiction,
+        regNumber: e.regNumber || "Pending",
+        currency: e.currency,
+        statutoryScheme: e.statutoryScheme || "Configured per entity",
+        employeesCount: entityCountMap.get(e.name) ?? 0,
+      })),
+      locations: locations.map((l) => ({
+        id: l.id,
+        code: l.code,
+        name: l.name,
+        address: l.address || "Not specified",
+        timezone: l.timezone,
+        calendar: l.calendarCode,
+        shifts: l.shiftLabel,
+      })),
+      departments: departments.map((d) => ({
+        id: d.id,
+        code: d.code,
+        name: d.name,
+        lead: d.leadName || "Unassigned",
+        count: deptCountMap.get(d.name) ?? 0,
+      })),
+      designations,
+      transfers: transfers.map((t) => ({
+        id: t.id,
+        employee: `${t.employee.name} (${t.employee.code})`,
+        from: t.previousValue || "Initial Assignment",
+        to: t.newValue || "Updated Assignment",
+        effectiveDate: t.effectiveDate,
+        summary: t.summary,
+        status: "RECORDED",
+      })),
     });
   } catch (error) {
-    console.error("GET /api/organization error:", error);
-    return NextResponse.json({ error: "Failed to fetch organization structure" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch organization structure");
   }
 }
 
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "organization:write" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(req, createOrgItemSchema);
+  if (parsed.error) return parsed.error;
+
+  const payload = parsed.data;
 
   try {
-    const body = await req.json();
-    const { type, payload } = body;
+    const created = await prisma.$transaction(async (tx) => {
+      if (payload.type === "ENTITY") {
+        const code = await nextTenantCode(tx, ctx.tenantId, "ENT", "ENT", 1, 3);
+        const record = await tx.legalEntity.create({
+          data: {
+            tenantId: ctx.tenantId,
+            code,
+            name: payload.name,
+            jurisdiction: payload.jurisdiction,
+            regNumber: payload.regNumber || null,
+            currency: payload.currency.toUpperCase(),
+            statutoryScheme: payload.statutoryScheme || null,
+          },
+        });
+        await writeAuditLog(tx, {
+          tenantId: ctx.tenantId,
+          actorId: ctx.userId,
+          action: "ORG_CREATE_ENTITY",
+          resource: "LegalEntity",
+          resourceId: record.id,
+          details: { code },
+          req,
+        });
+        return record;
+      }
 
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
-        action: `ORG_${type?.toUpperCase() || "UPDATE"}`,
-        resource: "Organization",
-        details: payload || {},
+      if (payload.type === "LOCATION") {
+        const code = await nextTenantCode(tx, ctx.tenantId, "LOC", "LOC", 1, 3);
+        const record = await tx.workLocation.create({
+          data: {
+            tenantId: ctx.tenantId,
+            code,
+            name: payload.name,
+            address: payload.address || null,
+            timezone: payload.timezone,
+            calendarCode: payload.calendarCode.toUpperCase(),
+            shiftLabel: payload.shiftLabel,
+          },
+        });
+        await writeAuditLog(tx, {
+          tenantId: ctx.tenantId,
+          actorId: ctx.userId,
+          action: "ORG_CREATE_LOCATION",
+          resource: "WorkLocation",
+          resourceId: record.id,
+          details: { code },
+          req,
+        });
+        return record;
+      }
+
+      if (payload.type === "DEPARTMENT") {
+        const code = await nextTenantCode(tx, ctx.tenantId, "DEPT", "DEPT", 1, 3);
+        const record = await tx.department.create({
+          data: {
+            tenantId: ctx.tenantId,
+            code,
+            name: payload.name,
+            leadName: payload.leadName || null,
+          },
+        });
+        await writeAuditLog(tx, {
+          tenantId: ctx.tenantId,
+          actorId: ctx.userId,
+          action: "ORG_CREATE_DEPARTMENT",
+          resource: "Department",
+          resourceId: record.id,
+          details: { code },
+          req,
+        });
+        return record;
+      }
+
+      const code = await nextTenantCode(tx, ctx.tenantId, "DES", "DES", 1, 3);
+      const record = await tx.designation.create({
+        data: {
+          tenantId: ctx.tenantId,
+          code,
+          title: payload.title,
+          grade: payload.grade || null,
+        },
+      });
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: "ORG_CREATE_DESIGNATION",
+        resource: "Designation",
+        resourceId: record.id,
+        details: { code },
+        req,
+      });
+      return record;
+    });
+
+    return NextResponse.json(
+      {
+        success: true,
+        message: "Organization record saved successfully.",
+        record: created,
       },
-    });
-
-    return NextResponse.json({
-      success: true,
-      message: "Organization change recorded and committed to database.",
-    });
+      { status: 201 }
+    );
   } catch (error) {
-    console.error("POST /api/organization error:", error);
-    return NextResponse.json({ error: "Failed to update organization" }, { status: 500 });
+    return mapPrismaError(error, "Failed to update organization structure");
   }
 }
-

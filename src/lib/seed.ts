@@ -2,8 +2,13 @@ import { prisma } from "./prisma";
 import { hashPassword } from "./auth";
 
 export async function seedDatabase() {
-  const adminEmail = "admin@peopleos.dev";
-  const defaultPassword = "Admin@PeopleOS2026!";
+  const adminEmail = process.env.SEED_ADMIN_EMAIL || "admin@peopleos.dev";
+  const defaultPassword = process.env.SEED_ADMIN_PASSWORD;
+  if (!defaultPassword) {
+    throw new Error(
+      "SEED_ADMIN_PASSWORD environment variable must be set before running seedDatabase()."
+    );
+  }
 
   // 1. Check if default tenant exists
   let tenant = await prisma.tenant.findUnique({
@@ -55,7 +60,7 @@ export async function seedDatabase() {
       },
     });
 
-    console.log(`Seeded admin user: ${adminEmail} (password: ${defaultPassword})`);
+    console.log(`Seeded admin user: ${adminEmail}`);
   } else {
     // Ensure membership exists
     const membership = await prisma.userMembership.findUnique({

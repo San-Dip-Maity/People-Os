@@ -12,7 +12,7 @@ export async function GET() {
       );
     }
 
-    const { user } = session;
+    const { user, activeMembership } = session;
 
     return NextResponse.json({
       authenticated: true,
@@ -22,6 +22,8 @@ export async function GET() {
         firstName: user.firstName,
         lastName: user.lastName,
         isSuperAdmin: user.isSuperAdmin,
+        activeTenantId: activeMembership?.tenantId ?? null,
+        activeRole: activeMembership?.role ?? null,
         memberships: user.memberships.map((m) => ({
           tenantId: m.tenantId,
           tenantName: m.tenant.name,
@@ -30,7 +32,7 @@ export async function GET() {
       },
     });
   } catch (error) {
-    console.error("Auth me check error:", error);
+    console.error("Auth me check error:", error instanceof Error ? error.message : "Unknown error");
     return NextResponse.json(
       { error: "Internal server error" },
       { status: 500 }

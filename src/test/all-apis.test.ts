@@ -30,7 +30,9 @@ vi.mock("@/lib/auth", async () => {
   };
 });
 
-describe("All Operations API Routes & Database Persistence", () => {
+describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
+  "All Operations API Routes & Database Persistence",
+  () => {
   beforeAll(async () => {
     const tenant = await prisma.tenant.findUnique({ where: { slug: "acme-global" } });
     expect(tenant?.id).toBeDefined();
@@ -44,7 +46,7 @@ describe("All Operations API Routes & Database Persistence", () => {
     const { GET, POST } = await import("@/app/api/payroll/route");
 
     // 1. GET payroll
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://localhost:3000/api/test"));
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
@@ -89,7 +91,7 @@ describe("All Operations API Routes & Database Persistence", () => {
     const { GET, POST, PATCH } = await import("@/app/api/recruitment/route");
 
     // 1. GET requisitions
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://localhost:3000/api/test"));
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
@@ -134,7 +136,7 @@ describe("All Operations API Routes & Database Persistence", () => {
     const { GET, POST, PATCH } = await import("@/app/api/performance/route");
 
     // 1. GET performance
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://localhost:3000/api/test"));
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
@@ -180,7 +182,7 @@ describe("All Operations API Routes & Database Persistence", () => {
     const { GET, POST, DELETE } = await import("@/app/api/documents/route");
 
     // 1. GET documents
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://localhost:3000/api/test"));
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
@@ -218,7 +220,7 @@ describe("All Operations API Routes & Database Persistence", () => {
   it("GET and POST /api/organization (structure and transfer logs)", async () => {
     const { GET, POST } = await import("@/app/api/organization/route");
 
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://localhost:3000/api/test"));
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
@@ -278,7 +280,7 @@ describe("All Operations API Routes & Database Persistence", () => {
     const { GET, POST, PATCH } = await import("@/app/api/timesheets/route");
 
     // 1. GET timesheets
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://localhost:3000/api/test"));
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
@@ -364,20 +366,9 @@ describe("All Operations API Routes & Database Persistence", () => {
   it("GET and POST /api/audit (audit log stream)", async () => {
     const { GET, POST } = await import("@/app/api/audit/route");
 
-    // 1. POST audit event
-    const postReq = new Request("http://localhost:3000/api/audit", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "TEST_VERIFICATION",
-        resource: "TestSuite",
-        details: { test: "all-apis.test.ts" },
-      }),
-    });
-    const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
-    const postData = await postRes.json();
-    expect(postData.success).toBe(true);
+    // 1. Direct client POST audit event is disabled (405) to protect audit integrity
+    const postRes = await POST();
+    expect(postRes.status).toBe(405);
 
     // 2. GET audit logs
     const getReq = new Request("http://localhost:3000/api/audit");
@@ -410,7 +401,7 @@ describe("All Operations API Routes & Database Persistence", () => {
     const { GET, POST } = await import("@/app/api/self-service/route");
 
     // 1. GET self-service
-    const getRes = await GET();
+    const getRes = await GET(new Request("http://localhost:3000/api/test"));
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);

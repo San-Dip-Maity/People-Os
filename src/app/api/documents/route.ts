@@ -1,126 +1,187 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  getPaginationParams,
+  isErrorResponse,
+  mapPrismaError,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
+import { sanitizeSafeLink } from "@/lib/url-safety";
 
-export async function GET() {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+const createDocumentSchema = z.object({
+  title: z.string().trim().min(2).max(200),
+  category: z.enum([
+    "Policies & Handbooks",
+    "Contracts & Letters",
+    "IDs & Compliance",
+    "Other",
+  ]),
+  fileSize: z.string().trim().min(1).max(64).optional().default("Metadata only"),
+  scope: z.string().trim().min(1).max(120).optional().default("All Employees"),
+  expiresAt: z.string().trim().max(64).optional().default("Permanent"),
+  fileUrl: z.string().trim().max(500).optional(),
+});
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+export async function GET(req: Request) {
+  const ctx = await requireApiContext(req, { permission: "documents:read" });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
-    const documents = await prisma.documentRecord.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: "desc" },
-    });
+    const { searchParams } = new URL(req.url);
+    const { take, skip } = getPaginationParams(searchParams, 50, 100);
+    const category = searchParams.get("category")?.trim();
+
+    const where = {
+      tenantId: ctx.tenantId,
+      ...(category && category !== "ALL" ? { category } : {}),
+    };
+
+    const [documents, totalCount] = await Promise.all([
+      prisma.documentRecord.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        take,
+        skip,
+        select: {
+          id: true,
+          title: true,
+          category: true,
+          fileSize: true,
+          scope: true,
+          expiresAt: true,
+          fileUrl: true,
+          storageKey: true,
+          mimeType: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+      prisma.documentRecord.count({ where }),
+    ]);
 
     return NextResponse.json({
       success: true,
       documents,
+      totalCount,
+      hasObjectStorage: false,
     });
   } catch (error) {
-    console.error("GET /api/documents error:", error);
-    return NextResponse.json({ error: "Failed to fetch documents" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch documents");
   }
 }
 
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "documents:write" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
+  const parsed = await parseJsonBody(req, createDocumentSchema);
+  if (parsed.error) return parsed.error;
+
+  const { title, category, fileSize, scope, expiresAt, fileUrl } = parsed.data;
+  const safeFileUrl = fileUrl ? sanitizeSafeLink(fileUrl) : null;
+  if (fileUrl && !safeFileUrl) {
+    return NextResponse.json(
+      { error: "fileUrl must be a relative path or an https:// URL" },
+      { status: 400 }
+    );
   }
 
   try {
-    const body = await req.json();
-    const { title, category, fileSize, scope, expiresAt } = body;
+    const doc = await prisma.$transaction(async (tx) => {
+      const created = await tx.documentRecord.create({
+        data: {
+          tenantId: ctx.tenantId,
+          title,
+          category,
+          fileSize,
+          scope,
+          expiresAt,
+          fileUrl: safeFileUrl,
+        },
+        select: {
+          id: true,
+          title: true,
+          category: true,
+          fileSize: true,
+          scope: true,
+          expiresAt: true,
+          fileUrl: true,
+          storageKey: true,
+          createdAt: true,
+        },
+      });
 
-    if (!title || !category) {
-      return NextResponse.json({ error: "Title and category are required" }, { status: 400 });
-    }
-
-    const doc = await prisma.documentRecord.create({
-      data: {
-        tenantId,
-        title,
-        category,
-        fileSize: fileSize || "1.2 MB PDF",
-        scope: scope || "All Employees",
-        expiresAt: expiresAt || "Permanent",
-      },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
-        action: "UPLOAD_DOCUMENT",
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: "CREATE_DOCUMENT",
         resource: "DocumentRecord",
-        resourceId: doc.id,
-        details: { title, category, scope },
-      },
+        resourceId: created.id,
+        details: { category, scope },
+        req,
+      });
+
+      return created;
     });
 
-    return NextResponse.json({
-      success: true,
-      message: `Document "${title}" uploaded and registered in vault.`,
-      document: doc,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: `Document metadata "${title}" registered. File binary upload requires object storage configuration.`,
+        document: doc,
+      },
+      { status: 201 }
+    );
   } catch (error) {
-    console.error("POST /api/documents error:", error);
-    return NextResponse.json({ error: "Failed to upload document" }, { status: 500 });
+    return mapPrismaError(error, "Failed to register document");
   }
 }
 
 export async function DELETE(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "documents:delete" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
+  const { searchParams } = new URL(req.url);
+  const id = searchParams.get("id")?.trim();
+  const uuidCheck = z.string().uuid().safeParse(id);
+
+  if (!uuidCheck.success) {
+    return NextResponse.json({ error: "Valid document ID required" }, { status: 400 });
   }
 
   try {
-    const { searchParams } = new URL(req.url);
-    const id = searchParams.get("id");
+    const deletedCount = await prisma.$transaction(async (tx) => {
+      // Tenant-scoped delete prevents cross-tenant IDOR
+      const result = await tx.documentRecord.deleteMany({
+        where: { id: uuidCheck.data, tenantId: ctx.tenantId },
+      });
 
-    if (!id) {
-      return NextResponse.json({ error: "Document ID required" }, { status: 400 });
+      if (result.count > 0) {
+        await writeAuditLog(tx, {
+          tenantId: ctx.tenantId,
+          actorId: ctx.userId,
+          action: "DELETE_DOCUMENT",
+          resource: "DocumentRecord",
+          resourceId: uuidCheck.data,
+          req,
+        });
+      }
+
+      return result.count;
+    });
+
+    if (deletedCount === 0) {
+      return NextResponse.json({ error: "Document not found" }, { status: 404 });
     }
-
-    await prisma.documentRecord.delete({
-      where: { id },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
-        action: "DELETE_DOCUMENT",
-        resource: "DocumentRecord",
-        resourceId: id,
-      },
-    });
 
     return NextResponse.json({
       success: true,
       message: "Document removed from vault.",
     });
   } catch (error) {
-    console.error("DELETE /api/documents error:", error);
-    return NextResponse.json({ error: "Failed to delete document" }, { status: 500 });
+    return mapPrismaError(error, "Failed to delete document");
   }
 }
-

@@ -1,32 +1,44 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import {
+  isErrorResponse,
+  mapPrismaError,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
 
 const settingsSchema = z.object({
-  name: z.string().min(2, "Organization name must be at least 2 characters").optional(),
-  timezone: z.string().optional(),
-  currency: z.string().optional(),
-  workWeek: z.array(z.string()).optional(),
-  entities: z.array(z.string()).optional(),
-  workLocations: z.array(z.string()).optional(),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Organization name must be at least 2 characters")
+    .max(120)
+    .optional(),
+  hq: z.string().trim().max(160).optional(),
+  timezone: z.string().trim().min(2).max(64).optional(),
+  currency: z.string().trim().min(3).max(8).optional(),
+  workWeek: z.array(z.string().trim().max(16)).max(7).optional(),
+  entities: z.array(z.string().trim().max(160)).max(50).optional(),
+  workLocations: z.array(z.string().trim().max(160)).max(50).optional(),
 });
 
-export async function GET() {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+export async function GET(req: Request) {
+  const ctx = await requireApiContext(req, { permission: "settings:read" });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
     const tenant = await prisma.tenant.findUnique({
-      where: { id: tenantId },
-      include: {
+      where: { id: ctx.tenantId },
+      select: {
+        id: true,
+        slug: true,
+        name: true,
+        isActive: true,
+        settings: true,
+        createdAt: true,
+        updatedAt: true,
         _count: {
           select: {
             employees: true,
@@ -44,76 +56,71 @@ export async function GET() {
 
     return NextResponse.json({ tenant });
   } catch (error) {
-    console.error("GET /api/settings error:", error);
-    return NextResponse.json({ error: "Failed to fetch tenant settings" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch tenant settings");
   }
 }
 
 export async function PUT(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "settings:write" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const membership = session.user.memberships[0];
-  if (!membership || !["SUPER_ADMIN", "ORG_ADMIN", "HR_ADMIN"].includes(membership.role)) {
-    return NextResponse.json(
-      { error: "Insufficient permissions to modify tenant settings" },
-      { status: 403 }
-    );
-  }
+  const parsed = await parseJsonBody(req, settingsSchema);
+  if (parsed.error) return parsed.error;
+
+  const { name, ...settingsPayload } = parsed.data;
 
   try {
-    const body = await req.json();
-    const validated = settingsSchema.safeParse(body);
+    const updated = await prisma.$transaction(async (tx) => {
+      const currentTenant = await tx.tenant.findUnique({
+        where: { id: ctx.tenantId },
+        select: { settings: true },
+      });
 
-    if (!validated.success) {
-      return NextResponse.json(
-        { error: "Validation failed", details: validated.error.flatten() },
-        { status: 400 }
-      );
-    }
+      const existingSettings =
+        currentTenant?.settings && typeof currentTenant.settings === "object"
+          ? (currentTenant.settings as Record<string, unknown>)
+          : {};
 
-    const { name, ...settingsPayload } = validated.data;
-    const currentTenant = await prisma.tenant.findUnique({
-      where: { id: membership.tenantId },
-    });
+      const updatedSettings = {
+        ...existingSettings,
+        ...settingsPayload,
+        updatedAt: new Date().toISOString(),
+      };
 
-    const existingSettings = (currentTenant?.settings as Record<string, unknown>) || {};
-    const updatedSettings = {
-      ...existingSettings,
-      ...settingsPayload,
-      updatedAt: new Date().toISOString(),
-    };
+      const saved = await tx.tenant.update({
+        where: { id: ctx.tenantId },
+        data: {
+          ...(name ? { name } : {}),
+          settings: updatedSettings,
+        },
+        select: {
+          id: true,
+          slug: true,
+          name: true,
+          settings: true,
+          updatedAt: true,
+        },
+      });
 
-    const updated = await prisma.tenant.update({
-      where: { id: membership.tenantId },
-      data: {
-        ...(name ? { name } : {}),
-        settings: updatedSettings,
-      },
-    });
-
-    // Audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId: membership.tenantId,
-        actorId: session.user.id,
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
         action: "UPDATE",
         resource: "TenantSettings",
-        resourceId: membership.tenantId,
-        details: { updatedSettings, name },
-      },
+        resourceId: ctx.tenantId,
+        details: { updatedKeys: Object.keys(parsed.data) },
+        req,
+      });
+
+      return saved;
     });
 
     return NextResponse.json({
       success: true,
-      message: "Tenant settings and organization preferences saved successfully to database",
+      message: "Tenant settings saved successfully.",
       tenant: updated,
     });
   } catch (error) {
-    console.error("PUT /api/settings error:", error);
-    return NextResponse.json({ error: "Failed to save tenant settings" }, { status: 500 });
+    return mapPrismaError(error, "Failed to save tenant settings");
   }
 }
-

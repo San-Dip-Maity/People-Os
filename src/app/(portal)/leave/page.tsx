@@ -123,17 +123,16 @@ export default function LeavePage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          employeeName: "Alex Morgan",
-          department: "Operations",
           type: form.type,
           startDate: form.startDate,
           endDate: form.endDate,
-          daysCount: 3,
-          reason: form.reason || "Scheduled personal leave request",
+          ...(form.type !== "Sick Leave" && form.reason
+            ? { reason: form.reason }
+            : {}),
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         toast.error("Leave Application Failed", data.error || "Could not save leave request.");

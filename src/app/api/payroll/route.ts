@@ -1,93 +1,196 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  isErrorResponse,
+  mapPrismaError,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
 
-export async function GET() {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+const payrollActionSchema = z.object({
+  action: z.enum(["lock", "unlock", "export"]),
+  runId: z.string().uuid().optional(),
+});
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+function formatDecimal(val: { toString(): string } | string | number): string {
+  return val.toString();
+}
+
+export async function GET(req: Request) {
+  const ctx = await requireApiContext(req, { permission: "payroll:read" });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
     const payrollRun = await prisma.payrollRun.findFirst({
-      where: { tenantId },
+      where: { tenantId: ctx.tenantId },
       orderBy: { createdAt: "desc" },
       include: {
         records: {
           orderBy: { createdAt: "asc" },
+          select: {
+            id: true,
+            employeeId: true,
+            employeeName: true,
+            legalEntity: true,
+            currency: true,
+            baseSalary: true,
+            allowances: true,
+            deductions: true,
+            netPayable: true,
+          },
         },
       },
     });
 
+    if (!payrollRun) {
+      return NextResponse.json({ success: true, payrollRun: null });
+    }
+
     return NextResponse.json({
       success: true,
-      payrollRun,
+      payrollRun: {
+        ...payrollRun,
+        grossAmount: formatDecimal(payrollRun.grossAmount),
+        statutoryDeductions: formatDecimal(payrollRun.statutoryDeductions),
+        netAmount: formatDecimal(payrollRun.netAmount),
+        records: payrollRun.records.map((r) => ({
+          ...r,
+          baseSalary: formatDecimal(r.baseSalary),
+          allowances: formatDecimal(r.allowances),
+          deductions: formatDecimal(r.deductions),
+          netPayable: formatDecimal(r.netPayable),
+        })),
+      },
     });
   } catch (error) {
-    console.error("GET /api/payroll error:", error);
-    return NextResponse.json({ error: "Failed to fetch payroll data" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch payroll data");
   }
 }
 
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, {
+    anyOfPermissions: ["payroll:manage", "payroll:export"],
+  });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(req, payrollActionSchema);
+  if (parsed.error) return parsed.error;
+
+  const { action, runId } = parsed.data;
 
   try {
-    const body = await req.json();
-    const { action } = body; // "lock", "unlock", or "export"
-
-    const latestRun = await prisma.payrollRun.findFirst({
-      where: { tenantId },
+    const targetRun = await prisma.payrollRun.findFirst({
+      where: {
+        tenantId: ctx.tenantId,
+        ...(runId ? { id: runId } : {}),
+      },
       orderBy: { createdAt: "desc" },
+      select: { id: true, cycleName: true, status: true, locked: true },
     });
 
-    if (!latestRun) {
+    if (!targetRun) {
       return NextResponse.json({ error: "No active payroll run found" }, { status: 404 });
     }
 
-    if (action === "lock") {
-      const updated = await prisma.payrollRun.update({
-        where: { id: latestRun.id },
-        data: {
-          locked: true,
-          status: "FINALIZED",
-          lockedAt: new Date(),
-          lockedBy: `${session.user.firstName} ${session.user.lastName}`,
-        },
-      });
-
-      await prisma.auditLog.create({
-        data: {
-          tenantId,
-          actorId: session.user.id,
-          action: "LOCK_PAYROLL",
-          resource: "PayrollRun",
-          resourceId: latestRun.id,
-          details: { cycle: latestRun.cycleName, status: "FINALIZED" },
-        },
+    if (action === "export") {
+      await writeAuditLog(prisma, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: "EXPORT_WPS",
+        resource: "PayrollRun",
+        resourceId: targetRun.id,
+        details: { format: "CSV", cycle: targetRun.cycleName },
+        req,
       });
 
       return NextResponse.json({
         success: true,
-        message: `${latestRun.cycleName} cycle finalized and locked for disbursement.`,
-        payrollRun: updated,
+        message: "Payroll export authorized and ready for download.",
+        downloadUrl: `/api/payroll/export?runId=${encodeURIComponent(targetRun.id)}`,
       });
-    } else if (action === "unlock") {
-      const updated = await prisma.payrollRun.update({
-        where: { id: latestRun.id },
+    }
+
+    // lock / unlock require payroll:manage
+    if (action === "lock") {
+      if (targetRun.status === "PAID") {
+        return NextResponse.json(
+          { error: "Paid payroll runs cannot be modified" },
+          { status: 409 }
+        );
+      }
+
+      const updated = await prisma.$transaction(async (tx) => {
+        const res = await tx.payrollRun.updateMany({
+          where: { id: targetRun.id, tenantId: ctx.tenantId, locked: false },
+          data: {
+            locked: true,
+            status: "FINALIZED",
+            lockedAt: new Date(),
+            lockedBy: ctx.userFullName,
+          },
+        });
+        if (res.count === 0) return null;
+
+        await writeAuditLog(tx, {
+          tenantId: ctx.tenantId,
+          actorId: ctx.userId,
+          action: "LOCK_PAYROLL",
+          resource: "PayrollRun",
+          resourceId: targetRun.id,
+          details: { cycle: targetRun.cycleName, status: "FINALIZED" },
+          req,
+        });
+
+        return tx.payrollRun.findFirst({
+          where: { id: targetRun.id, tenantId: ctx.tenantId },
+          include: { records: { orderBy: { createdAt: "asc" } } },
+        });
+      });
+
+      if (!updated) {
+        return NextResponse.json(
+          { error: "Payroll run is already locked" },
+          { status: 409 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        message: `${targetRun.cycleName} cycle finalized and locked for disbursement.`,
+        payrollRun: {
+          ...updated,
+          grossAmount: formatDecimal(updated.grossAmount),
+          statutoryDeductions: formatDecimal(updated.statutoryDeductions),
+          netAmount: formatDecimal(updated.netAmount),
+          records: updated.records.map((r) => ({
+            ...r,
+            baseSalary: formatDecimal(r.baseSalary),
+            allowances: formatDecimal(r.allowances),
+            deductions: formatDecimal(r.deductions),
+            netPayable: formatDecimal(r.netPayable),
+          })),
+        },
+      });
+    }
+
+    // action === "unlock"
+    if (targetRun.status === "PAID") {
+      return NextResponse.json(
+        { error: "Paid payroll runs cannot be reopened" },
+        { status: 409 }
+      );
+    }
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const res = await tx.payrollRun.updateMany({
+        where: {
+          id: targetRun.id,
+          tenantId: ctx.tenantId,
+          locked: true,
+          status: { not: "PAID" },
+        },
         data: {
           locked: false,
           status: "PREVIEW",
@@ -95,46 +198,49 @@ export async function POST(req: Request) {
           lockedBy: null,
         },
       });
+      if (res.count === 0) return null;
 
-      await prisma.auditLog.create({
-        data: {
-          tenantId,
-          actorId: session.user.id,
-          action: "UNLOCK_PAYROLL",
-          resource: "PayrollRun",
-          resourceId: latestRun.id,
-          details: { cycle: latestRun.cycleName, status: "PREVIEW" },
-        },
-      });
-
-      return NextResponse.json({
-        success: true,
-        message: `${latestRun.cycleName} cycle reopened for manual retro-adjustments.`,
-        payrollRun: updated,
-      });
-    } else if (action === "export") {
-      await prisma.auditLog.create({
-        data: {
-          tenantId,
-          actorId: session.user.id,
-          action: "EXPORT_WPS",
-          resource: "PayrollRun",
-          resourceId: latestRun.id,
-          details: { format: "ISO 20022 / SIF", cycle: latestRun.cycleName },
-        },
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: "UNLOCK_PAYROLL",
+        resource: "PayrollRun",
+        resourceId: targetRun.id,
+        details: { cycle: targetRun.cycleName, status: "PREVIEW" },
+        req,
       });
 
-      return NextResponse.json({
-        success: true,
-        message: "Bank file payment batch generated and logged to audit trail.",
-        downloadUrl: `/api/payroll/export?runId=${latestRun.id}`,
+      return tx.payrollRun.findFirst({
+        where: { id: targetRun.id, tenantId: ctx.tenantId },
+        include: { records: { orderBy: { createdAt: "asc" } } },
       });
+    });
+
+    if (!updated) {
+      return NextResponse.json(
+        { error: "Payroll run is not currently locked" },
+        { status: 409 }
+      );
     }
 
-    return NextResponse.json({ error: "Invalid action" }, { status: 400 });
+    return NextResponse.json({
+      success: true,
+      message: `${targetRun.cycleName} cycle reopened for adjustments.`,
+      payrollRun: {
+        ...updated,
+        grossAmount: formatDecimal(updated.grossAmount),
+        statutoryDeductions: formatDecimal(updated.statutoryDeductions),
+        netAmount: formatDecimal(updated.netAmount),
+        records: updated.records.map((r) => ({
+          ...r,
+          baseSalary: formatDecimal(r.baseSalary),
+          allowances: formatDecimal(r.allowances),
+          deductions: formatDecimal(r.deductions),
+          netPayable: formatDecimal(r.netPayable),
+        })),
+      },
+    });
   } catch (error) {
-    console.error("POST /api/payroll error:", error);
-    return NextResponse.json({ error: "Failed to update payroll run" }, { status: 500 });
+    return mapPrismaError(error, "Failed to update payroll run");
   }
 }
-

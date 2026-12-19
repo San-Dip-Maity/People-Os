@@ -1,7 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "crypto";
 import { prisma } from "@/lib/prisma";
 import { hashPassword, createSession } from "@/lib/auth";
 import { signupSchema } from "@/lib/validations/auth";
+import {
+  getTrustedClientIp,
+  getUserAgent,
+  mapPrismaError,
+  parseJsonBody,
+  verifyCsrf,
+  writeAuditLog,
+} from "@/lib/api-guard";
+import { checkRateLimit } from "@/lib/rate-limit";
 
 function slugify(text: string): string {
   const base = text
@@ -10,27 +20,32 @@ function slugify(text: string): string {
     .replace(/[^\w\s-]/g, "")
     .replace(/[\s_-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return base || "org";
+  return (base || "org").slice(0, 48);
 }
 
 export async function POST(req: NextRequest) {
+  const csrfError = verifyCsrf(req);
+  if (csrfError) return csrfError;
+
+  const ipAddress = getTrustedClientIp(req);
+  const ipLimit = checkRateLimit(`signup:ip:${ipAddress || "unknown"}`, 10, 60_000);
+  if (!ipLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many registration attempts. Please try again later." },
+      { status: 429, headers: { "Retry-After": String(ipLimit.retryAfterSeconds) } }
+    );
+  }
+
+  const parsed = await parseJsonBody(req, signupSchema);
+  if (parsed.error) return parsed.error;
+
+  const { fullName, email, password, organizationName } = parsed.data;
+  const normalizedEmail = email.toLowerCase().trim();
+
   try {
-    const body = await req.json();
-    const result = signupSchema.safeParse(body);
-
-    if (!result.success) {
-      return NextResponse.json(
-        { error: "Validation failed", details: result.error.flatten() },
-        { status: 400 }
-      );
-    }
-
-    const { fullName, email, password, organizationName } = result.data;
-    const normalizedEmail = email.toLowerCase().trim();
-
-    // 1. Check for duplicate email
     const existingUser = await prisma.user.findUnique({
       where: { email: normalizedEmail },
+      select: { id: true },
     });
 
     if (existingUser) {
@@ -43,106 +58,134 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 2. Parse first & last name
     const nameParts = fullName.trim().split(/\s+/);
     const firstName = nameParts[0] || "User";
     const lastName = nameParts.slice(1).join(" ") || "Admin";
+    const baseSlug = slugify(organizationName);
+    const passwordHash = await hashPassword(password);
+    const userAgent = getUserAgent(req);
 
-    // 3. Generate unique tenant slug
-    let tenantSlug = slugify(organizationName);
-    const slugCollision = await prisma.tenant.findUnique({
-      where: { slug: tenantSlug },
-    });
-    if (slugCollision) {
-      tenantSlug = `${tenantSlug}-${Math.random().toString(36).substring(2, 6)}`;
+    // Retry slug collision atomically inside transaction (handles concurrent signups)
+    let created: { user: { id: string; email: string; firstName: string; lastName: string }; tenant: { id: string; name: string; slug: string } } | null = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const candidateSlug =
+        attempt === 0
+          ? baseSlug
+          : `${baseSlug}-${crypto.randomBytes(3).toString("hex")}`;
+      try {
+        created = await prisma.$transaction(async (tx) => {
+          const newTenant = await tx.tenant.create({
+            data: {
+              name: organizationName.trim(),
+              slug: candidateSlug,
+              isActive: true,
+              settings: {
+                currency: "USD",
+                timezone: "UTC",
+                workWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+              },
+            },
+            select: { id: true, name: true, slug: true },
+          });
+
+          const newUser = await tx.user.create({
+            data: {
+              email: normalizedEmail,
+              passwordHash,
+              firstName,
+              lastName,
+              isActive: true,
+              isSuperAdmin: false,
+            },
+            select: { id: true, email: true, firstName: true, lastName: true },
+          });
+
+          await tx.userMembership.create({
+            data: {
+              tenantId: newTenant.id,
+              userId: newUser.id,
+              role: "ORG_ADMIN",
+              isActive: true,
+            },
+          });
+
+          await tx.policyAcceptance.createMany({
+            data: [
+              {
+                userId: newUser.id,
+                tenantId: newTenant.id,
+                documentType: "TERMS_OF_SERVICE",
+                version: "2026-12",
+                method: "SIGNUP_CHECKBOX",
+                ipAddress,
+              },
+              {
+                userId: newUser.id,
+                tenantId: newTenant.id,
+                documentType: "PRIVACY_POLICY",
+                version: "2026-12",
+                method: "SIGNUP_CHECKBOX",
+                ipAddress,
+              },
+            ],
+          });
+
+          await writeAuditLog(tx, {
+            actorId: newUser.id,
+            tenantId: newTenant.id,
+            action: "SIGNUP",
+            resource: "Tenant",
+            resourceId: newTenant.id,
+            details: { organizationName: newTenant.name },
+            req,
+          });
+
+          return { user: newUser, tenant: newTenant };
+        });
+        break;
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        const target = (err as { meta?: { target?: string[] | string } })?.meta?.target;
+        const isSlugConflict =
+          code === "P2002" &&
+          (Array.isArray(target) ? target.includes("slug") : String(target || "").includes("slug"));
+        if (isSlugConflict && attempt < 3) {
+          continue;
+        }
+        throw err;
+      }
     }
 
-    // 4. Hash password
-    const passwordHash = await hashPassword(password);
+    if (!created) {
+      return NextResponse.json(
+        { error: "Unable to allocate a unique organization identifier" },
+        { status: 409 }
+      );
+    }
 
-    // 5. Atomic Tenant + User + Membership creation
-    const { user, tenant } = await prisma.$transaction(async (tx) => {
-      const newTenant = await tx.tenant.create({
-        data: {
-          name: organizationName.trim(),
-          slug: tenantSlug,
-          isActive: true,
-          settings: {
-            currency: "USD",
-            timezone: "UTC",
-            workWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
-          },
-        },
-      });
-
-      const newUser = await tx.user.create({
-        data: {
-          email: normalizedEmail,
-          passwordHash,
-          firstName,
-          lastName,
-          isActive: true,
-          isSuperAdmin: false,
-        },
-      });
-
-      await tx.userMembership.create({
-        data: {
-          tenantId: newTenant.id,
-          userId: newUser.id,
-          role: "ORG_ADMIN",
-          isActive: true,
-        },
-      });
-
-      await tx.auditLog.create({
-        data: {
-          actorId: newUser.id,
-          tenantId: newTenant.id,
-          action: "SIGNUP",
-          resource: "Tenant",
-          resourceId: newTenant.id,
-          details: {
-            organizationName: newTenant.name,
-            creatorEmail: newUser.email,
-          },
-        },
-      });
-
-      return { user: newUser, tenant: newTenant };
-    });
-
-    // 6. Establish authenticated session
-    const userAgent = req.headers.get("user-agent") || undefined;
-    const ipAddress =
-      req.headers.get("x-forwarded-for") || req.headers.get("x-real-ip") || undefined;
-
-    await createSession(user.id, userAgent, ipAddress);
+    await createSession(
+      created.user.id,
+      userAgent,
+      ipAddress,
+      false,
+      created.tenant.id
+    );
 
     return NextResponse.json(
       {
         success: true,
         message: "Account and organization created successfully",
         user: {
-          id: user.id,
-          email: user.email,
-          firstName: user.firstName,
-          lastName: user.lastName,
-          organization: {
-            id: tenant.id,
-            name: tenant.name,
-            slug: tenant.slug,
-          },
+          id: created.user.id,
+          email: created.user.email,
+          firstName: created.user.firstName,
+          lastName: created.user.lastName,
+          organization: created.tenant,
         },
       },
       { status: 201 }
     );
   } catch (error) {
-    console.error("Signup error:", error);
-    return NextResponse.json(
-      { error: "Internal server error during registration" },
-      { status: 500 }
-    );
+    return mapPrismaError(error, "Internal server error during registration");
   }
 }
-

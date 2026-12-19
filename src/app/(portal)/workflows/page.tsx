@@ -4,164 +4,236 @@ import * as React from "react";
 import {
   GitBranch,
   CheckCircle2,
+  XCircle,
   Clock,
-  Plus,
-  ArrowRight,
   ShieldCheck,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import { toast } from "@/components/ui/toast";
 
+interface WorkflowRecord {
+  id: string;
+  code: string;
+  title: string;
+  type: string;
+  employee: string;
+  details: string;
+  entity: string;
+  level: string;
+  status: string;
+  approvedBy?: string | null;
+  createdAt: string;
+}
+
 export default function WorkflowsPage() {
-  const workflows = [
-    {
-      id: "WF-1092",
-      name: "Annual Leave Approval Sequence",
-      module: "Leave Management",
-      requester: "Sarah Connor (EMP-0101)",
-      currentLevel: "Level 2: HR Operations Review",
-      steps: [
-        { name: "L1: Reporting Manager (Marcus Vance)", status: "APPROVED" },
-        { name: "L2: HR Operations (Alex Morgan)", status: "PENDING" },
-      ],
-      sla: "Within SLA (14h remaining)",
-      status: "ACTIVE",
-    },
-    {
-      id: "WF-1093",
-      name: "Attendance Regularization Request",
-      module: "Attendance",
-      requester: "Rajesh Kumar (EMP-0102)",
-      currentLevel: "Level 1: Reporting Manager Approval",
-      steps: [
-        { name: "L1: Reporting Manager (Sarah Connor)", status: "PENDING" },
-      ],
-      sla: "Within SLA (22h remaining)",
-      status: "ACTIVE",
-    },
-    {
-      id: "WF-1090",
-      name: "Probation Confirmation Sequence",
-      module: "Employee Lifecycle",
-      requester: "Daniel Lee (EMP-0103)",
-      currentLevel: "Workflow Completed",
-      steps: [
-        { name: "L1: Performance Review", status: "APPROVED" },
-        { name: "L2: HR Confirmation & Letter", status: "APPROVED" },
-      ],
-      sla: "Completed on 2026-11-04",
-      status: "COMPLETED",
-    },
-  ];
+  const [workflows, setWorkflows] = React.useState<WorkflowRecord[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+  const [busyId, setBusyId] = React.useState<string | null>(null);
+
+  const loadWorkflows = React.useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/workflows?limit=50");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "Unable to load workflows.");
+        return;
+      }
+      setWorkflows(Array.isArray(data.workflows) ? data.workflows : []);
+    } catch {
+      setError("Network error while loading workflows.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    let active = true;
+    fetch("/api/workflows?limit=50")
+      .then(async (res) => ({ ok: res.ok, data: await res.json().catch(() => ({})) }))
+      .then(({ ok, data }) => {
+        if (!active) return;
+        if (!ok) {
+          setError(data.error || "Unable to load workflows.");
+          return;
+        }
+        setWorkflows(Array.isArray(data.workflows) ? data.workflows : []);
+      })
+      .catch(() => {
+        if (active) setError("Network error while loading workflows.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleDecision = async (id: string, decision: "APPROVED" | "REJECTED") => {
+    if (busyId) return;
+    setBusyId(id);
+    try {
+      const res = await fetch("/api/workflows", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, decision }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error("Action Failed", data.error || "Unable to update workflow item.");
+        return;
+      }
+      setWorkflows((prev) =>
+        prev.map((w) =>
+          w.id === id
+            ? { ...w, status: decision, approvedBy: data.workflow?.approvedBy || w.approvedBy }
+            : w
+        )
+      );
+      toast.success("Workflow Updated", data.message || `Item marked as ${decision}.`);
+    } catch {
+      toast.error("Network Error", "Could not reach workflow API.");
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   return (
-    <>
-      <div className="space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#071B2B] dark:text-[#f0f7f9] flex items-center gap-2">
-              Unified Workflow & Approval Engine
-            </h1>
-            <p className="text-xs sm:text-sm text-zinc-500 dark:text-zinc-400">
-              State-machine workflow engine powering approvals, delegation, and escalation across all HR modules.
-            </p>
-          </div>
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#071B2B] dark:text-[#f0f7f9]">
+            Unified Workflow &amp; Approval Engine
+          </h1>
+          <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300">
+            Transaction-safe approval queue synced with Leave, Attendance, Timesheets, and Self-Service requests.
+          </p>
+        </div>
+      </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => toast.info("Visual Workflow Builder", "Workflow template designer opened in preview mode.")}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#167D8D] hover:bg-[#126876] text-white text-xs font-semibold shadow-xs transition-colors"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Define Workflow Template</span>
-            </button>
-          </div>
+      <div className="p-4 rounded-xl border border-[#B9E4E8] dark:border-[#163854] bg-[#eaf7f9] dark:bg-[#0a2134] text-xs text-zinc-700 dark:text-zinc-200 flex items-start gap-3">
+        <ShieldCheck className="w-4 h-4 text-[#167D8D] dark:text-[#B9E4E8] shrink-0 mt-0.5" aria-hidden="true" />
+        <p>
+          All approval transitions execute inside database transactions with status guards and synchronized updates to source records.
+        </p>
+      </div>
+
+      {error && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-3"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={loadWorkflows}
+            className="font-semibold underline hover:no-underline"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      <div className="rounded-xl border border-[#EEEEEE] dark:border-[#163854] bg-white dark:bg-[#0c263d] shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-[#EEEEEE] dark:border-[#163854] flex items-center justify-between">
+          <h2 className="font-bold text-sm text-[#071B2B] dark:text-[#f0f7f9]">
+            Workflow Queue ({workflows.length})
+          </h2>
+          <button
+            type="button"
+            onClick={loadWorkflows}
+            className="text-xs font-semibold text-[#167D8D] dark:text-[#B9E4E8] hover:underline"
+          >
+            Refresh
+          </button>
         </div>
 
-        {/* Engine Principle Callout */}
-        <div className="p-4 rounded-xl border border-[#B9E4E8] dark:border-[#163854] bg-[#eaf7f9] dark:bg-[#0a2134] text-xs text-zinc-700 dark:text-zinc-300 flex items-start gap-3">
-          <ShieldCheck className="w-4 h-4 text-[#167D8D] shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <h4 className="font-semibold text-[#071B2B] dark:text-[#B9E4E8]">
-              Centralized Approval Engine Architecture
-            </h4>
-            <p className="text-zinc-600 dark:text-zinc-400">
-              Individual domain modules (Leave, Shifts, Payroll, Onboarding) do not implement isolated approval logic. All approval transitions execute inside transaction-safe state machines to prevent duplicate approvals or race conditions.
-            </p>
+        {loading ? (
+          <div className="p-8 flex items-center justify-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            Loading workflows...
           </div>
-        </div>
-
-        {/* Workflow Instances List */}
-        <div className="rounded-xl border border-[#EEEEEE] dark:border-[#163854] bg-white dark:bg-[#0c263d] shadow-xs overflow-hidden">
-          <div className="p-4 border-b border-[#EEEEEE] dark:border-[#163854] flex items-center justify-between">
-            <h3 className="font-bold text-sm text-[#071B2B] dark:text-[#f0f7f9]">
-              Active Workflow Instances ({workflows.length})
-            </h3>
-            <span className="text-xs text-zinc-500">Real-time status</span>
+        ) : workflows.length === 0 ? (
+          <div className="p-8 text-center text-xs text-zinc-600 dark:text-zinc-300">
+            No workflow approval items found for your organization.
           </div>
-
+        ) : (
           <div className="divide-y divide-[#EEEEEE] dark:divide-[#163854] text-xs">
             {workflows.map((wf) => (
-              <div key={wf.id} className="p-5 space-y-3 hover:bg-zinc-50 dark:hover:bg-zinc-900/50 transition-colors">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="p-2 rounded-lg bg-[#eaf7f9] dark:bg-[#12334f] text-[#167D8D] dark:text-[#B9E4E8]">
-                      <GitBranch className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="font-bold text-sm text-[#071B2B] dark:text-[#f0f7f9] flex items-center gap-2">
-                        {wf.name}
-                        <span className="text-[10px] px-2 py-0.5 rounded-full font-mono font-medium bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400">
-                          {wf.id}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-zinc-500">
-                        Module: {wf.module} • Initiated by: {wf.requester}
-                      </div>
-                    </div>
+              <div
+                key={wf.id}
+                className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-zinc-50 dark:hover:bg-[#12334f]/40 transition-colors"
+              >
+                <div className="flex items-start gap-3">
+                  <div className="p-2 rounded-lg bg-[#eaf7f9] dark:bg-[#12334f] text-[#167D8D] dark:text-[#B9E4E8] shrink-0">
+                    <GitBranch className="w-4 h-4" aria-hidden="true" />
                   </div>
-
-                  <span
-                    className={`text-[10px] px-2.5 py-1 rounded-full font-semibold self-start sm:self-center ${
-                      wf.status === "ACTIVE"
-                        ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
-                        : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
-                    }`}
-                  >
-                    {wf.status}
-                  </span>
+                  <div className="space-y-1">
+                    <div className="font-bold text-sm text-[#071B2B] dark:text-[#f0f7f9] flex flex-wrap items-center gap-2">
+                      {wf.title}
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-mono bg-zinc-100 dark:bg-[#071B2B] text-zinc-700 dark:text-zinc-300">
+                        {wf.code}
+                      </span>
+                    </div>
+                    <p className="text-zinc-600 dark:text-zinc-300">{wf.details}</p>
+                    <p className="text-[11px] text-zinc-500 dark:text-[#8ca3b5]">
+                      {wf.type} &middot; {wf.employee} &middot; {wf.level}
+                      {wf.approvedBy ? ` · Decided by ${wf.approvedBy}` : ""}
+                    </p>
+                  </div>
                 </div>
 
-                {/* Steps Visual Bar */}
-                <div className="p-3 rounded-lg bg-[#fafafa] dark:bg-[#0a2134] border border-[#EEEEEE] dark:border-[#163854] flex flex-wrap items-center gap-3">
-                  {wf.steps.map((st, i) => (
-                    <React.Fragment key={i}>
-                      <div className="flex items-center gap-1.5">
-                        {st.status === "APPROVED" ? (
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                        ) : (
-                          <Clock className="w-4 h-4 text-amber-600 shrink-0" />
-                        )}
-                        <span className={`text-[11px] ${st.status === "APPROVED" ? "text-emerald-700 dark:text-emerald-300 font-medium" : "text-zinc-700 dark:text-zinc-300"}`}>
-                          {st.name}
-                        </span>
-                      </div>
-                      {i < wf.steps.length - 1 && (
-                        <ArrowRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                  {wf.status === "PENDING" ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyId === wf.id}
+                        onClick={() => handleDecision(wf.id, "APPROVED")}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold transition-colors"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === wf.id}
+                        onClick={() => handleDecision(wf.id, "REJECTED")}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-semibold transition-colors"
+                      >
+                        <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                        Reject
+                      </button>
+                    </>
+                  ) : (
+                    <span
+                      className={`inline-flex items-center gap-1 text-[10px] px-2.5 py-1 rounded-full font-semibold ${
+                        wf.status === "APPROVED"
+                          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                          : "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300"
+                      }`}
+                    >
+                      {wf.status === "APPROVED" ? (
+                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                      ) : (
+                        <Clock className="w-3 h-3" aria-hidden="true" />
                       )}
-                    </React.Fragment>
-                  ))}
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] text-zinc-500 pt-1">
-                  <span>Current Stage: <strong className="text-zinc-700 dark:text-zinc-300">{wf.currentLevel}</strong></span>
-                  <span>{wf.sla}</span>
+                      {wf.status}
+                    </span>
+                  )}
                 </div>
               </div>
             ))}
           </div>
-        </div>
+        )}
       </div>
-    </>
+    </div>
   );
 }

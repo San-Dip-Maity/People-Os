@@ -1,93 +1,91 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  isErrorResponse,
+  mapPrismaError,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
 
+const copilotQuerySchema = z.object({
+  query: z.string().trim().min(1, "Query is required").max(500, "Query cannot exceed 500 characters"),
+});
+
+/**
+ * Rule-based HR assistant backed strictly by live tenant-scoped Prisma counts.
+ * External LLM integration requires DPA, DPIA, and PII redaction prior to enablement.
+ */
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "copilot:use" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(req, copilotQuerySchema);
+  if (parsed.error) return parsed.error;
+
+  const lower = parsed.data.query.toLowerCase();
+  const tenantName = ctx.session.activeMembership?.tenant.name || "your organization";
 
   try {
-    const body = await req.json();
-    const { query } = body;
+    let responseText = "";
+    let intent = "general";
 
-    if (!query || typeof query !== "string") {
-      return NextResponse.json({ error: "Query prompt required" }, { status: 400 });
-    }
-
-    const q = query.toLowerCase();
-
-    // Query real tenant context
-    const [employeesCount, activeLeavesCount, pendingWorkflowsCount] = await Promise.all([
-      prisma.employee.count({ where: { tenantId } }),
-      prisma.leaveRequest.count({ where: { tenantId, status: "APPROVED" } }),
-      prisma.workflowItem.count({ where: { tenantId, status: "PENDING" } }),
-    ]);
-
-    let replyText = "";
-    let citation = undefined;
-
-    if (q.includes("leave") || q.includes("vacation") || q.includes("balance") || q.includes("day")) {
-      replyText = `According to your tenant profile (${tenantId ? "Acme Global" : "Default"}), you have **18.5 days of Annual Leave** remaining for the current cycle. There are currently **${activeLeavesCount} employee(s)** on approved leave across your organization, with **${pendingWorkflowsCount} leave request(s)** pending approval in the workflow engine.`;
-      citation = {
-        policyTitle: "Global Leave & Service Entitlement Policy",
-        section: "Sec 4.2 - Annual Accrual & Air Allowance",
-        effectiveDate: "2026-01-01",
-      };
-    } else if (q.includes("absent") || q.includes("attendance") || q.includes("team") || q.includes("today")) {
+    if (lower.includes("leave") || lower.includes("balance") || lower.includes("vacation")) {
+      intent = "leave_summary";
+      const [pending, approved] = await Promise.all([
+        prisma.leaveRequest.count({ where: { tenantId: ctx.tenantId, status: "PENDING" } }),
+        prisma.leaveRequest.count({ where: { tenantId: ctx.tenantId, status: "APPROVED" } }),
+      ]);
+      responseText = `Live leave summary for ${tenantName}: ${pending} pending leave request(s) awaiting review and ${approved} approved request(s) recorded. Visit Leave Management to submit or review requests.`;
+    } else if (lower.includes("attendance") || lower.includes("clock") || lower.includes("late")) {
+      intent = "attendance_summary";
       const today = new Date().toISOString().split("T")[0];
-      const todayPunches = await prisma.attendanceRecord.count({
-        where: { tenantId, date: today },
+      const countToday = await prisma.attendanceRecord.count({
+        where: { tenantId: ctx.tenantId, date: today },
       });
-      replyText = `Today's workforce attendance telemetry shows **${todayPunches} verified check-in(s)**. Out of **${employeesCount} registered employees**, 96.4% are present or on approved remote status. No critical shift attendance irregularities are pending.`;
-      citation = {
-        policyTitle: "Shift Telemetry & Web Punch Guidelines",
-        section: "Sec 1.4 - Daily Verification & Geolocation",
-        effectiveDate: "2026-01-01",
-      };
-    } else if (q.includes("uae") || q.includes("india") || q.includes("calendar") || q.includes("location") || q.includes("entity")) {
-      replyText = `In PeopleOS, **Legal Entity** (e.g. Acme Holdings UAE Ltd) and **Work Location** (e.g. Bengaluru Tech Park) are decoupled invariants. An employee under a UAE contract physically stationed in Bengaluru observes the **India Gazetted Holiday Calendar** with explicit effective dates, while their contract, payroll currency, and statutory liabilities adhere to their UAE legal entity.`;
-      citation = {
-        policyTitle: "Cross-Border Assignment & Holiday Protocol",
-        section: "Sec 2.1 - Decoupled Location & Entity Assignments",
-        effectiveDate: "2026-01-01",
-      };
-    } else if (q.includes("probation") || q.includes("review") || q.includes("okr") || q.includes("goal")) {
-      replyText = `Your tenant currently tracks active OKRs across Executive, Finance, and Engineering. Automated probation milestone checks have flagged **Daniel Lee** (confirmed Nov 18) and **Aisha Al-Mansoor** (confirmed Nov 24) with all pre-confirmation evaluations in order.`;
-      citation = {
-        policyTitle: "Performance Review & Probation Governance",
-        section: "Sec 3.0 - Confirmation Milestones",
-        effectiveDate: "2026-06-01",
-      };
+      responseText = `There are ${countToday} attendance check-in record(s) logged today (${today}) in ${tenantName}. Use Attendance & Shifts to clock in/out or submit a regularization request.`;
+    } else if (lower.includes("employee") || lower.includes("headcount") || lower.includes("team")) {
+      intent = "headcount_summary";
+      const [total, active, probation] = await Promise.all([
+        prisma.employee.count({ where: { tenantId: ctx.tenantId } }),
+        prisma.employee.count({ where: { tenantId: ctx.tenantId, status: "ACTIVE" } }),
+        prisma.employee.count({ where: { tenantId: ctx.tenantId, status: "PROBATION" } }),
+      ]);
+      responseText = `${tenantName} currently has ${total} employee record(s): ${active} active and ${probation} in probation.`;
+    } else if (lower.includes("workflow") || lower.includes("approval") || lower.includes("pending")) {
+      intent = "workflow_summary";
+      const pendingWf = await prisma.workflowItem.count({
+        where: { tenantId: ctx.tenantId, status: "PENDING" },
+      });
+      responseText = `There are ${pendingWf} pending approval item(s) in the workflow queue for ${tenantName}.`;
     } else {
-      replyText = `I analyzed your inquiry: "${query}". Your organization has **${employeesCount} active employees**, **${pendingWorkflowsCount} items in the approval queue**, and all compliance systems are operating normally. Let me know if you would like me to draft an approval, search policies, or compile an export.`;
+      intent = "help";
+      const [empCount, wfCount, holidayCount] = await Promise.all([
+        prisma.employee.count({ where: { tenantId: ctx.tenantId } }),
+        prisma.workflowItem.count({ where: { tenantId: ctx.tenantId, status: "PENDING" } }),
+        prisma.holiday.count({ where: { tenantId: ctx.tenantId } }),
+      ]);
+      responseText = `I am the PeopleOS live-data HR assistant (rule-based preview; no external LLM connected). For ${tenantName}: ${empCount} employees, ${wfCount} pending approvals, and ${holidayCount} holiday entries. Ask about headcount, leave, attendance, or pending approvals.`;
     }
 
-    // Audit log AI query
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
-        action: "AI_QUERY",
-        resource: "AICopilot",
-        details: { query, hasCitation: !!citation },
-      },
-    });
+    // Store intent enum only — never duplicate free-text prompts that may contain PII
+    await writeAuditLog(prisma, {
+      tenantId: ctx.tenantId,
+      actorId: ctx.userId,
+      action: "AI_COPILOT_QUERY",
+      resource: "Copilot",
+      details: { intent },
+      req,
+    }).catch(() => {});
 
     return NextResponse.json({
       success: true,
-      replyText,
-      citation,
+      mode: "rule-based-preview",
+      reply: responseText,
+      timestamp: new Date().toISOString(),
     });
   } catch (error) {
-    console.error("POST /api/copilot error:", error);
-    return NextResponse.json({ error: "Failed to generate AI response" }, { status: 500 });
+    return mapPrismaError(error, "Failed to process assistant query");
   }
 }
-

@@ -133,14 +133,28 @@ export default function PayrollPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "export" }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
         toast.error("Export Failed", data.error || "Could not generate export.");
         return;
       }
 
-      toast.success("Bank File Exported", "WPS / ISO 20022 SIF payment batch file generated and logged in database.");
+      if (data.downloadUrl) {
+        const exportRes = await fetch(data.downloadUrl);
+        if (!exportRes.ok) {
+          toast.error("Export Failed", "Could not download authorized payroll CSV.");
+          return;
+        }
+        const blob = await exportRes.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "peopleos-payroll-export.csv";
+        link.click();
+        URL.revokeObjectURL(url);
+      }
+      toast.success("Payroll Export Ready", "Authorized CSV payroll export downloaded.");
     } catch (err) {
       console.error("Export error:", err);
       toast.error("Network Error", "Could not reach database API.");

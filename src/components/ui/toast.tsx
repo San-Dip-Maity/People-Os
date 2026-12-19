@@ -19,6 +19,7 @@ type ToastListener = (toasts: ToastItem[]) => void;
 class ToastManager {
   private toasts: ToastItem[] = [];
   private listeners: Set<ToastListener> = new Set();
+  private timers: Map<string, ReturnType<typeof setTimeout>> = new Map();
 
   subscribe(listener: ToastListener) {
     this.listeners.add(listener);
@@ -39,19 +40,29 @@ class ToastManager {
     this.notify();
 
     if (duration > 0) {
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         this.dismiss(id);
       }, duration);
+      this.timers.set(id, timer);
     }
     return id;
   }
 
   dismiss(id: string) {
+    const timer = this.timers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      this.timers.delete(id);
+    }
     this.toasts = this.toasts.filter((t) => t.id !== id);
     this.notify();
   }
 
   clear() {
+    for (const timer of this.timers.values()) {
+      clearTimeout(timer);
+    }
+    this.timers.clear();
     this.toasts = [];
     this.notify();
   }
@@ -81,12 +92,12 @@ export function Toaster() {
     });
   }, []);
 
-  if (toasts.length === 0) return null;
-
+  // Keep live region mounted continuously so assistive tech reliably announces additions
   return (
     <div
       role="region"
       aria-label="Notifications"
+      aria-live="polite"
       className="fixed bottom-4 right-4 z-50 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none p-2 sm:p-0"
     >
       {toasts.map((item) => (
@@ -104,10 +115,10 @@ function ToastCard({
   onDismiss: () => void;
 }) {
   const icons = {
-    success: <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />,
-    warning: <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />,
-    error: <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />,
-    info: <Info className="w-5 h-5 text-[#167D8D] dark:text-[#B9E4E8] shrink-0" />,
+    success: <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />,
+    warning: <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />,
+    error: <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />,
+    info: <Info className="w-5 h-5 text-[#167D8D] dark:text-[#B9E4E8] shrink-0" aria-hidden="true" />,
   };
 
   const borders = {
@@ -117,20 +128,22 @@ function ToastCard({
     info: "border-[#B9E4E8] dark:border-[#163854] bg-white dark:bg-[#0c263d]",
   };
 
+  const isError = item.type === "error";
+
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role={isError ? "alert" : "status"}
+      aria-live={isError ? "assertive" : "polite"}
       className={cn(
-        "pointer-events-auto flex items-start gap-3 p-4 rounded-xl border shadow-lg transition-all duration-300 animate-in slide-in-from-bottom-3 fade-in",
+        "pointer-events-auto flex items-start gap-3 p-4 rounded-xl border shadow-lg transition-opacity duration-200",
         borders[item.type]
       )}
     >
       <div className="mt-0.5">{icons[item.type]}</div>
       <div className="flex-1 min-w-0 pr-1">
-        <h4 className="text-xs font-semibold text-[#071B2B] dark:text-[#f0f7f9] leading-tight">
+        <p className="text-xs font-semibold text-[#071B2B] dark:text-[#f0f7f9] leading-tight">
           {item.title}
-        </h4>
+        </p>
         {item.description && (
           <p className="mt-1 text-[11px] text-zinc-600 dark:text-zinc-300 leading-normal">
             {item.description}
@@ -138,13 +151,13 @@ function ToastCard({
         )}
       </div>
       <button
+        type="button"
         onClick={onDismiss}
         aria-label="Dismiss notification"
-        className="p-1 rounded-md text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-[#EEEEEE] dark:hover:bg-[#12334f] transition-colors"
+        className="p-1 rounded-md text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:bg-[#EEEEEE] dark:hover:bg-[#12334f] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#167D8D]"
       >
-        <X className="w-3.5 h-3.5" />
+        <X className="w-3.5 h-3.5" aria-hidden="true" />
       </button>
     </div>
   );
 }
-

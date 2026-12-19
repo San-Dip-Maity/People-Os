@@ -4,26 +4,24 @@ export default defineConfig({
   testDir: "./e2e",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: 0,
-  workers: 1,
-  reporter: "list",
+  retries: process.env.CI ? 2 : 0,
+  workers: process.env.CI ? 1 : undefined,
+  reporter: process.env.CI ? "github" : "list",
   use: {
-    baseURL: "http://localhost:3000",
+    baseURL: process.env.PLAYWRIGHT_BASE_URL || "http://localhost:3000",
     trace: "on-first-retry",
+    screenshot: "only-on-failure",
     headless: true,
   },
   projects: [
     {
-      name: "Google Chrome",
+      name: "Chromium",
       use: {
         ...devices["Desktop Chrome"],
-        channel: "chrome",
-        launchOptions: {
-          executablePath: "/usr/bin/google-chrome",
-          args: ["--no-sandbox", "--disable-setuid-sandbox"],
-        },
+        ...(process.env.CHROME_EXECUTABLE_PATH
+          ? { launchOptions: { executablePath: process.env.CHROME_EXECUTABLE_PATH } }
+          : {}),
       },
     },
   ],
 });
-

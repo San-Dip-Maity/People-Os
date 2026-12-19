@@ -99,7 +99,7 @@ test.describe("PeopleOS — Complete Application, Landing Page & Auth Verificati
     await expect(page.getByText(/Invalid email or password/i).first()).toBeVisible();
 
     // 2. Test valid admin login with Remember Me
-    await page.getByPlaceholder("••••••••").fill("Admin@PeopleOS2026!");
+    await page.getByPlaceholder("••••••••").fill(process.env.E2E_ADMIN_PASSWORD || "");
     await page.getByLabel("Keep me signed in (30 days)").check();
     await page.getByRole("button", { name: /Sign In to Dashboard/i }).click();
 

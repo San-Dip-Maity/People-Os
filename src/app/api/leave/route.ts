@@ -1,198 +1,334 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import {
+  getPaginationParams,
+  isErrorResponse,
+  mapPrismaError,
+  nextTenantCode,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
+import { hasPermission } from "@/lib/permissions";
 
-const leaveSchema = z.object({
-  employeeName: z.string().min(2, "Employee name is required"),
-  department: z.string().min(1, "Department is required"),
-  type: z.string().min(1, "Leave type is required"),
-  startDate: z.string().min(1, "Start date is required"),
-  endDate: z.string().min(1, "End date is required"),
-  daysCount: z.number().positive("Days count must be positive"),
-  reason: z.string().min(3, "Reason must be at least 3 characters"),
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD")
+  .refine((val) => !Number.isNaN(Date.parse(`${val}T00:00:00Z`)), "Invalid calendar date");
+
+const createLeaveSchema = z.object({
+  employeeName: z.string().trim().min(1).max(120).optional(),
+  department: z.string().trim().min(1).max(120).optional(),
+  type: z.enum(["Annual Leave", "Sick Leave", "Casual Leave", "Remote Work"]),
+  startDate: isoDate,
+  endDate: isoDate,
+  reason: z.string().trim().max(500).optional(),
+  medicalCertProvided: z.boolean().optional().default(false),
 });
 
-const decisionSchema = z.object({
-  id: z.string().uuid("Invalid leave ID"),
-  decision: z.enum(["APPROVED", "REJECTED"]),
-  decisionNotes: z.string().optional(),
+const patchLeaveSchema = z.object({
+  id: z.string().uuid("Valid leave request ID is required"),
+  decision: z.enum(["APPROVED", "REJECTED", "CANCELLED"]),
+  decisionNotes: z.string().trim().max(500).optional(),
 });
 
-export async function GET() {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+function calculateCalendarDays(startDate: string, endDate: string): number {
+  const start = Date.parse(`${startDate}T00:00:00Z`);
+  const end = Date.parse(`${endDate}T00:00:00Z`);
+  const diff = Math.floor((end - start) / 86_400_000) + 1;
+  return Math.max(1, diff);
+}
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+export async function GET(req: Request) {
+  const ctx = await requireApiContext(req, {
+    anyOfPermissions: ["leave:read:all", "leave:read:self"],
+  });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
-    const leaveRequests = await prisma.leaveRequest.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: "desc" },
-    });
+    const { searchParams } = new URL(req.url);
+    const { take, skip } = getPaginationParams(searchParams, 50, 100);
+    const canReadAll = hasPermission(
+      ctx.role,
+      "leave:read:all",
+      ctx.session.user.isSuperAdmin
+    );
 
-    return NextResponse.json({ leaveRequests });
+    const where = canReadAll
+      ? { tenantId: ctx.tenantId }
+      : { tenantId: ctx.tenantId, employeeName: ctx.userFullName };
+
+    const [leaveRequests, totalCount] = await Promise.all([
+      prisma.leaveRequest.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        take,
+        skip,
+        select: {
+          id: true,
+          employeeId: true,
+          employeeName: true,
+          department: true,
+          type: true,
+          startDate: true,
+          endDate: true,
+          daysCount: true,
+          medicalCertProvided: true,
+          // Art. 9 minimization: only return reason/decisionNotes to privileged readers
+          reason: canReadAll,
+          decisionNotes: canReadAll,
+          status: true,
+          approvedBy: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      }),
+      prisma.leaveRequest.count({ where }),
+    ]);
+
+    return NextResponse.json({ leaveRequests, totalCount });
   } catch (error) {
-    console.error("GET /api/leave error:", error);
-    return NextResponse.json({ error: "Failed to fetch leave records" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch leave requests");
   }
 }
 
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const ctx = await requireApiContext(req, { permission: "leave:create" });
+  if (isErrorResponse(ctx)) return ctx;
+
+  const parsed = await parseJsonBody(req, createLeaveSchema);
+  if (parsed.error) return parsed.error;
+
+  const { type, startDate, endDate, reason, medicalCertProvided } = parsed.data;
+  if (Date.parse(`${startDate}T00:00:00Z`) > Date.parse(`${endDate}T00:00:00Z`)) {
+    return NextResponse.json(
+      { error: "Start date cannot be after end date" },
+      { status: 400 }
+    );
   }
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  // Only HR/admin roles may submit leave on behalf of another employee
+  const canCreateForOthers = hasPermission(
+    ctx.role,
+    "employees:write",
+    ctx.session.user.isSuperAdmin
+  );
+  const employeeName = canCreateForOthers && parsed.data.employeeName
+    ? parsed.data.employeeName
+    : ctx.userFullName;
+  const department = canCreateForOthers && parsed.data.department
+    ? parsed.data.department
+    : "General";
+  const daysCount = calculateCalendarDays(startDate, endDate);
+  const tenantName = ctx.session.activeMembership?.tenant.name || "Organization";
+
+  // GDPR Art. 9 minimization: do not force/retain clinical text on Sick Leave
+  const storedReason =
+    type === "Sick Leave" ? null : reason?.trim() || null;
 
   try {
-    const body = await req.json();
-    const validated = leaveSchema.safeParse(body);
+    const leaveRequest = await prisma.$transaction(async (tx) => {
+      const wfCode = await nextTenantCode(tx, ctx.tenantId, "WF", "WF", 1100, 4);
 
-    if (!validated.success) {
-      return NextResponse.json(
-        { error: "Validation failed", details: validated.error.flatten() },
-        { status: 400 }
-      );
-    }
+      const workflowItem = await tx.workflowItem.create({
+        data: {
+          tenantId: ctx.tenantId,
+          code: wfCode,
+          title: `${type} Request`,
+          type,
+          employee: employeeName,
+          details: `${daysCount} day(s) (${startDate} to ${endDate})`,
+          entity: tenantName,
+          level: "L1 Manager Approval",
+          sourceType: "LeaveRequest",
+          status: "PENDING",
+        },
+        select: { id: true, code: true },
+      });
 
-    const { employeeName, department, type, startDate, endDate, daysCount, reason } =
-      validated.data;
+      const linkedEmployee = await tx.employee.findFirst({
+        where: {
+          tenantId: ctx.tenantId,
+          OR: [{ userId: ctx.userId }, { email: ctx.session.user.email }],
+        },
+        select: { id: true, department: true },
+      });
 
-    // Check if start date is after end date
-    if (new Date(startDate) > new Date(endDate)) {
-      return NextResponse.json(
-        { error: "Start date cannot be after end date" },
-        { status: 400 }
-      );
-    }
+      const created = await tx.leaveRequest.create({
+        data: {
+          tenantId: ctx.tenantId,
+          employeeId: canCreateForOthers ? null : linkedEmployee?.id ?? null,
+          workflowItemId: workflowItem.id,
+          employeeName,
+          department:
+            canCreateForOthers && parsed.data.department
+              ? parsed.data.department
+              : linkedEmployee?.department || department,
+          type,
+          startDate,
+          endDate,
+          daysCount,
+          reason: storedReason,
+          medicalCertProvided: type === "Sick Leave" ? medicalCertProvided : false,
+          status: "PENDING",
+        },
+        select: {
+          id: true,
+          employeeName: true,
+          department: true,
+          type: true,
+          startDate: true,
+          endDate: true,
+          daysCount: true,
+          medicalCertProvided: true,
+          status: true,
+          createdAt: true,
+        },
+      });
 
-    const leaveRequest = await prisma.leaveRequest.create({
-      data: {
-        tenantId,
-        employeeName,
-        department,
-        type,
-        startDate,
-        endDate,
-        daysCount,
-        reason,
-        status: "PENDING",
-      },
-    });
+      await tx.workflowItem.update({
+        where: { id: workflowItem.id },
+        data: { sourceId: created.id },
+      });
 
-    // Also register workflow queue item so it appears across dashboard and workflows engine
-    const wfCount = await prisma.workflowItem.count({ where: { tenantId } });
-    await prisma.workflowItem.create({
-      data: {
-        tenantId,
-        code: `WF-${1100 + wfCount}`,
-        title: `${type} Request`,
-        type,
-        employee: employeeName,
-        details: `${daysCount} days (${startDate} to ${endDate})`,
-        entity: "Acme Holdings UAE Ltd",
-        level: "L1 Manager Approval",
-        status: "PENDING",
-      },
-    });
-
-    // Audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
         action: "CREATE",
         resource: "LeaveRequest",
-        resourceId: leaveRequest.id,
-        details: { type, daysCount, startDate, endDate },
-      },
+        resourceId: created.id,
+        details: { type, daysCount, startDate, endDate, wfCode: workflowItem.code },
+        req,
+      });
+
+      return created;
     });
 
     return NextResponse.json(
       {
         success: true,
-        message: `Leave application for ${daysCount} day(s) submitted successfully`,
+        message: `Leave application for ${daysCount} day(s) submitted successfully.`,
         leaveRequest,
       },
       { status: 201 }
     );
   } catch (error) {
-    console.error("POST /api/leave error:", error);
-    return NextResponse.json({ error: "Failed to submit leave application" }, { status: 500 });
+    return mapPrismaError(error, "Failed to submit leave request");
   }
 }
 
 export async function PATCH(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req);
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
+  const parsed = await parseJsonBody(req, patchLeaveSchema);
+  if (parsed.error) return parsed.error;
+
+  const { id, decision, decisionNotes } = parsed.data;
+  const isApprover = hasPermission(
+    ctx.role,
+    "leave:approve",
+    ctx.session.user.isSuperAdmin
+  );
+
+  if (decision !== "CANCELLED" && !isApprover) {
+    return NextResponse.json(
+      { error: "Insufficient permissions to approve or reject leave requests" },
+      { status: 403 }
+    );
   }
 
   try {
-    const body = await req.json();
-    const validated = decisionSchema.safeParse(body);
+    const result = await prisma.$transaction(async (tx) => {
+      const existing = await tx.leaveRequest.findFirst({
+        where: { id, tenantId: ctx.tenantId },
+        select: {
+          id: true,
+          status: true,
+          employeeName: true,
+          workflowItemId: true,
+        },
+      });
 
-    if (!validated.success) {
-      return NextResponse.json(
-        { error: "Validation failed", details: validated.error.flatten() },
-        { status: 400 }
-      );
-    }
+      if (!existing) return { kind: "not_found" as const };
 
-    const { id, decision, decisionNotes } = validated.data;
+      if (decision === "CANCELLED" && !isApprover && existing.employeeName !== ctx.userFullName) {
+        return { kind: "forbidden" as const };
+      }
 
-    const existing = await prisma.leaveRequest.findUnique({
-      where: { id },
-    });
+      if (existing.status !== "PENDING") {
+        return { kind: "conflict" as const };
+      }
 
-    if (!existing || existing.tenantId !== tenantId) {
-      return NextResponse.json({ error: "Leave request not found" }, { status: 404 });
-    }
+      const updatedCount = await tx.leaveRequest.updateMany({
+        where: { id, tenantId: ctx.tenantId, status: "PENDING" },
+        data: {
+          status: decision,
+          approvedBy: ctx.userFullName,
+          decisionNotes: decisionNotes || null,
+        },
+      });
 
-    const updated = await prisma.leaveRequest.update({
-      where: { id },
-      data: {
-        status: decision,
-        approvedBy: `${session.user.firstName} ${session.user.lastName}`,
-        decisionNotes: decisionNotes || `Request ${decision.toLowerCase()} by HR/Manager`,
-      },
-    });
+      if (updatedCount.count === 0) {
+        return { kind: "conflict" as const };
+      }
 
-    // Audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
-        action: decision,
+      if (existing.workflowItemId) {
+        await tx.workflowItem.updateMany({
+          where: { id: existing.workflowItemId, tenantId: ctx.tenantId, status: "PENDING" },
+          data: {
+            status: decision === "CANCELLED" ? "REJECTED" : decision,
+            approvedBy: ctx.userFullName,
+          },
+        });
+      }
+
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: decision === "APPROVED" ? "APPROVE" : decision === "CANCELLED" ? "CANCEL" : "REJECT",
         resource: "LeaveRequest",
         resourceId: id,
-        details: { status: decision, approvedBy: updated.approvedBy },
-      },
+        details: { decision },
+        req,
+      });
+
+      const leaveRequest = await tx.leaveRequest.findFirst({
+        where: { id, tenantId: ctx.tenantId },
+        select: {
+          id: true,
+          employeeName: true,
+          department: true,
+          type: true,
+          startDate: true,
+          endDate: true,
+          daysCount: true,
+          status: true,
+          approvedBy: true,
+          updatedAt: true,
+        },
+      });
+
+      return { kind: "ok" as const, leaveRequest };
     });
+
+    if (result.kind === "not_found") {
+      return NextResponse.json({ error: "Leave request not found" }, { status: 404 });
+    }
+    if (result.kind === "forbidden") {
+      return NextResponse.json({ error: "Cannot cancel another employee's leave request" }, { status: 403 });
+    }
+    if (result.kind === "conflict") {
+      return NextResponse.json({ error: "Leave request has already been processed" }, { status: 409 });
+    }
 
     return NextResponse.json({
       success: true,
-      message: `Leave request ${decision.toLowerCase()} successfully`,
-      leaveRequest: updated,
+      message: `Leave request ${decision.toLowerCase()} successfully.`,
+      leaveRequest: result.leaveRequest,
     });
   } catch (error) {
-    console.error("PATCH /api/leave error:", error);
-    return NextResponse.json({ error: "Failed to update leave status" }, { status: 500 });
+    return mapPrismaError(error, "Failed to update leave request");
   }
 }
-

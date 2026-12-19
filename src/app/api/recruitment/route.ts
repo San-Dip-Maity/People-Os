@@ -1,142 +1,204 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  getPaginationParams,
+  isErrorResponse,
+  mapPrismaError,
+  nextTenantCode,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
 
-export async function GET() {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+const REQ_STATUS = z.enum(["DRAFT", "PUBLISHED", "INTERVIEWING", "CLOSED"]);
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+const createRequisitionSchema = z.object({
+  title: z.string().trim().min(2).max(160),
+  department: z.string().trim().min(1).max(120),
+  legalEntity: z.string().trim().min(1).max(160),
+  workLocation: z.string().trim().min(1).max(160).optional().default("Global / Remote"),
+});
+
+const patchRequisitionSchema = z.object({
+  id: z.string().uuid("Valid requisition ID is required"),
+  status: REQ_STATUS,
+});
+
+export async function GET(req: Request) {
+  const ctx = await requireApiContext(req, { permission: "recruitment:read" });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
-    const requisitions = await prisma.jobRequisition.findMany({
-      where: { tenantId },
-      orderBy: { createdAt: "desc" },
-    });
+    const { searchParams } = new URL(req.url);
+    const { take, skip } = getPaginationParams(searchParams, 50, 100);
 
-    const activeCount = requisitions.filter((r) => r.status !== "CLOSED").length;
-    const totalApplicants = requisitions.reduce((acc, curr) => acc + curr.applicantsCount, 0);
+    const [requisitions, activeOpenings, interviewingCount, aggregate, totalCount] =
+      await Promise.all([
+        prisma.jobRequisition.findMany({
+          where: { tenantId: ctx.tenantId },
+          orderBy: { createdAt: "desc" },
+          take,
+          skip,
+          select: {
+            id: true,
+            code: true,
+            title: true,
+            department: true,
+            legalEntity: true,
+            workLocation: true,
+            applicantsCount: true,
+            status: true,
+            createdAt: true,
+            updatedAt: true,
+          },
+        }),
+        prisma.jobRequisition.count({
+          where: { tenantId: ctx.tenantId, status: { not: "CLOSED" } },
+        }),
+        prisma.jobRequisition.count({
+          where: { tenantId: ctx.tenantId, status: "INTERVIEWING" },
+        }),
+        prisma.jobRequisition.aggregate({
+          where: { tenantId: ctx.tenantId },
+          _sum: { applicantsCount: true },
+        }),
+        prisma.jobRequisition.count({ where: { tenantId: ctx.tenantId } }),
+      ]);
 
     return NextResponse.json({
       success: true,
       requisitions,
+      totalCount,
       stats: {
-        activeOpenings: activeCount,
-        candidatesInPipeline: totalApplicants,
-        interviewsScheduled: 19,
-        offersPending: 4,
+        activeOpenings,
+        candidatesInPipeline: aggregate._sum.applicantsCount ?? 0,
+        interviewsScheduled: interviewingCount,
+        offersPending: 0,
       },
     });
   } catch (error) {
-    console.error("GET /api/recruitment error:", error);
-    return NextResponse.json({ error: "Failed to fetch recruitment data" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch recruitment data");
   }
 }
 
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "recruitment:write" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(req, createRequisitionSchema);
+  if (parsed.error) return parsed.error;
+
+  const { title, department, legalEntity, workLocation } = parsed.data;
 
   try {
-    const body = await req.json();
-    const { title, department, legalEntity, workLocation } = body;
+    const requisition = await prisma.$transaction(async (tx) => {
+      const code = await nextTenantCode(tx, ctx.tenantId, "REQ", "REQ", 101, 4);
 
-    if (!title || !department || !legalEntity) {
-      return NextResponse.json({ error: "Title, department, and legal entity are required" }, { status: 400 });
-    }
+      const created = await tx.jobRequisition.create({
+        data: {
+          tenantId: ctx.tenantId,
+          code,
+          title,
+          department,
+          legalEntity,
+          workLocation,
+          applicantsCount: 0,
+          status: "PUBLISHED",
+        },
+        select: {
+          id: true,
+          code: true,
+          title: true,
+          department: true,
+          legalEntity: true,
+          workLocation: true,
+          applicantsCount: true,
+          status: true,
+          createdAt: true,
+        },
+      });
 
-    const count = await prisma.jobRequisition.count({ where: { tenantId } });
-    const code = `REQ-${String(count + 101).padStart(4, "0")}`;
-
-    const requisition = await prisma.jobRequisition.create({
-      data: {
-        tenantId,
-        code,
-        title,
-        department,
-        legalEntity,
-        workLocation: workLocation || "Global / Remote",
-        applicantsCount: 0,
-        status: "PUBLISHED",
-      },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
         action: "CREATE_REQUISITION",
         resource: "JobRequisition",
-        resourceId: requisition.id,
-        details: { code, title, department },
-      },
+        resourceId: created.id,
+        details: { code, department },
+        req,
+      });
+
+      return created;
     });
 
-    return NextResponse.json({
-      success: true,
-      message: `Job requisition ${code} created and published.`,
-      requisition,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: `Job requisition ${requisition.code} created and published.`,
+        requisition,
+      },
+      { status: 201 }
+    );
   } catch (error) {
-    console.error("POST /api/recruitment error:", error);
-    return NextResponse.json({ error: "Failed to create job requisition" }, { status: 500 });
+    return mapPrismaError(error, "Failed to create job requisition");
   }
 }
 
 export async function PATCH(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "recruitment:write" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(req, patchRequisitionSchema);
+  if (parsed.error) return parsed.error;
+
+  const { id, status } = parsed.data;
 
   try {
-    const body = await req.json();
-    const { id, status } = body;
+    const updated = await prisma.$transaction(async (tx) => {
+      // Tenant-scoped update prevents cross-tenant IDOR
+      const res = await tx.jobRequisition.updateMany({
+        where: { id, tenantId: ctx.tenantId },
+        data: { status },
+      });
 
-    if (!id || !status) {
-      return NextResponse.json({ error: "Requisition ID and status are required" }, { status: 400 });
-    }
+      if (res.count === 0) return null;
 
-    const updated = await prisma.jobRequisition.update({
-      where: { id },
-      data: { status },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
         action: "UPDATE_REQUISITION",
         resource: "JobRequisition",
         resourceId: id,
         details: { status },
-      },
+        req,
+      });
+
+      return tx.jobRequisition.findFirst({
+        where: { id, tenantId: ctx.tenantId },
+        select: {
+          id: true,
+          code: true,
+          title: true,
+          department: true,
+          legalEntity: true,
+          workLocation: true,
+          applicantsCount: true,
+          status: true,
+          updatedAt: true,
+        },
+      });
     });
+
+    if (!updated) {
+      return NextResponse.json({ error: "Requisition not found" }, { status: 404 });
+    }
 
     return NextResponse.json({
       success: true,
       requisition: updated,
     });
   } catch (error) {
-    console.error("PATCH /api/recruitment error:", error);
-    return NextResponse.json({ error: "Failed to update requisition" }, { status: 500 });
+    return mapPrismaError(error, "Failed to update requisition");
   }
 }
-

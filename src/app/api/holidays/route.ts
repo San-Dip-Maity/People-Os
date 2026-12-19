@@ -1,94 +1,177 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  getPaginationParams,
+  isErrorResponse,
+  mapPrismaError,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
+
+const createHolidaySchema = z.object({
+  calendarCode: z
+    .string()
+    .trim()
+    .min(2)
+    .max(12)
+    .regex(/^[A-Za-z0-9_-]+$/, "Calendar code must be alphanumeric"),
+  name: z.string().trim().min(2).max(160),
+  date: z.string().trim().min(4).max(64),
+  type: z.string().trim().min(2).max(80).optional().default("Statutory Public"),
+  daysCount: z.number().finite().min(0.5).max(30).optional().default(1),
+});
 
 export async function GET(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const ctx = await requireApiContext(req, { permission: "holidays:read" });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
     const { searchParams } = new URL(req.url);
-    const code = searchParams.get("code");
+    const { take, skip } = getPaginationParams(searchParams, 100, 200);
+    const calendar = searchParams.get("calendar")?.trim().toUpperCase();
 
-    const holidays = await prisma.holiday.findMany({
-      where: {
-        tenantId,
-        ...(code ? { calendarCode: code.toUpperCase() } : {}),
-      },
-      orderBy: { date: "asc" },
-    });
-
-    const grouped: Record<string, typeof holidays> = {
-      UAE: holidays.filter((h) => h.calendarCode === "UAE"),
-      IND: holidays.filter((h) => h.calendarCode === "IND"),
-      USA: holidays.filter((h) => h.calendarCode === "USA"),
+    const where = {
+      tenantId: ctx.tenantId,
+      ...(calendar && calendar !== "ALL" ? { calendarCode: calendar } : {}),
     };
+
+    const [holidays, totalCount] = await Promise.all([
+      prisma.holiday.findMany({
+        where,
+        orderBy: [{ calendarCode: "asc" }, { date: "asc" }],
+        take,
+        skip,
+        select: {
+          id: true,
+          calendarCode: true,
+          name: true,
+          date: true,
+          type: true,
+          daysCount: true,
+          createdAt: true,
+        },
+      }),
+      prisma.holiday.count({ where }),
+    ]);
+
+    // Group dynamically so non-UAE/IND/USA calendar codes are never dropped
+    const grouped: Record<string, typeof holidays> = {
+      UAE: [],
+      IND: [],
+      USA: [],
+    };
+    for (const h of holidays) {
+      if (!grouped[h.calendarCode]) {
+        grouped[h.calendarCode] = [];
+      }
+      grouped[h.calendarCode].push(h);
+    }
 
     return NextResponse.json({
       success: true,
-      holidays: code ? holidays : grouped,
+      holidays,
+      grouped,
+      totalCount,
     });
   } catch (error) {
-    console.error("GET /api/holidays error:", error);
-    return NextResponse.json({ error: "Failed to fetch holidays" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch holidays");
   }
 }
 
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "holidays:write" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(req, createHolidaySchema);
+  if (parsed.error) return parsed.error;
+
+  const { name, date, type, daysCount } = parsed.data;
+  const calendarCode = parsed.data.calendarCode.toUpperCase();
 
   try {
-    const body = await req.json();
-    const { calendarCode, name, date, type, daysCount } = body;
+    const holiday = await prisma.$transaction(async (tx) => {
+      const created = await tx.holiday.create({
+        data: {
+          tenantId: ctx.tenantId,
+          calendarCode,
+          name,
+          date,
+          type,
+          daysCount,
+        },
+        select: {
+          id: true,
+          calendarCode: true,
+          name: true,
+          date: true,
+          type: true,
+          daysCount: true,
+          createdAt: true,
+        },
+      });
 
-    if (!calendarCode || !name || !date) {
-      return NextResponse.json({ error: "Calendar code, name, and date are required" }, { status: 400 });
-    }
-
-    const holiday = await prisma.holiday.create({
-      data: {
-        tenantId,
-        calendarCode: calendarCode.toUpperCase(),
-        name,
-        date,
-        type: type || "Public Holiday",
-        daysCount: daysCount ? Number(daysCount) : 1,
-      },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
-        action: "ADD_HOLIDAY",
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: "CREATE_HOLIDAY",
         resource: "Holiday",
-        resourceId: holiday.id,
-        details: { calendarCode, name, date },
-      },
+        resourceId: created.id,
+        details: { calendarCode, date },
+        req,
+      });
+
+      return created;
     });
 
-    return NextResponse.json({
-      success: true,
-      holiday,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: `Holiday "${name}" added to ${calendarCode} calendar.`,
+        holiday,
+      },
+      { status: 201 }
+    );
   } catch (error) {
-    console.error("POST /api/holidays error:", error);
-    return NextResponse.json({ error: "Failed to add holiday" }, { status: 500 });
+    return mapPrismaError(error, "Failed to add holiday");
   }
 }
 
+export async function DELETE(req: Request) {
+  const ctx = await requireApiContext(req, { permission: "holidays:write" });
+  if (isErrorResponse(ctx)) return ctx;
+
+  const { searchParams } = new URL(req.url);
+  const idCheck = z.string().uuid().safeParse(searchParams.get("id")?.trim());
+  if (!idCheck.success) {
+    return NextResponse.json({ error: "Valid holiday ID is required" }, { status: 400 });
+  }
+
+  try {
+    const count = await prisma.$transaction(async (tx) => {
+      const deleted = await tx.holiday.deleteMany({
+        where: { id: idCheck.data, tenantId: ctx.tenantId },
+      });
+      if (deleted.count > 0) {
+        await writeAuditLog(tx, {
+          tenantId: ctx.tenantId,
+          actorId: ctx.userId,
+          action: "DELETE_HOLIDAY",
+          resource: "Holiday",
+          resourceId: idCheck.data,
+          req,
+        });
+      }
+      return deleted.count;
+    });
+
+    if (count === 0) {
+      return NextResponse.json({ error: "Holiday not found" }, { status: 404 });
+    }
+
+    return NextResponse.json({ success: true, message: "Holiday removed." });
+  } catch (error) {
+    return mapPrismaError(error, "Failed to delete holiday");
+  }
+}

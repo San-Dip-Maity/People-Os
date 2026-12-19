@@ -1,133 +1,155 @@
 import { NextResponse } from "next/server";
-import { getCurrentSession } from "@/lib/auth";
+import { z } from "zod";
 import { prisma } from "@/lib/prisma";
+import {
+  isErrorResponse,
+  mapPrismaError,
+  nextTenantCode,
+  parseJsonBody,
+  requireApiContext,
+  writeAuditLog,
+} from "@/lib/api-guard";
 
-export async function GET() {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+const selfServiceRequestSchema = z.object({
+  category: z.enum([
+    "Salary Certificate",
+    "NOC Letter",
+    "Employment Verification",
+    "Expense Reimbursement",
+    "Air Entitlement Claim",
+    "General HR Inquiry",
+  ]),
+  details: z.string().trim().min(5).max(500),
+});
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+export async function GET(req: Request) {
+  const ctx = await requireApiContext(req, { permission: "self_service:use" });
+  if (isErrorResponse(ctx)) return ctx;
 
   try {
-    const userFullName = `${session.user.firstName} ${session.user.lastName}`;
-
-    // Look for matching employee record or default to session user
-    const employee = await prisma.employee.findFirst({
-      where: {
-        tenantId,
-        OR: [
-          { email: session.user.email },
-          { name: userFullName },
-        ],
-      },
-    });
-
-    const leaveRequests = await prisma.leaveRequest.findMany({
-      where: {
-        tenantId,
-        employeeName: userFullName,
-      },
-      orderBy: { createdAt: "desc" },
-      take: 5,
-    });
-
-    const attendance = await prisma.attendanceRecord.findMany({
-      where: {
-        tenantId,
-        employeeName: userFullName,
-      },
-      orderBy: { createdAt: "desc" },
-      take: 5,
-    });
+    const [employee, leaveHistory, attendanceLogs] = await Promise.all([
+      prisma.employee.findFirst({
+        where: {
+          tenantId: ctx.tenantId,
+          OR: [{ userId: ctx.userId }, { email: ctx.session.user.email }],
+        },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          email: true,
+          department: true,
+          designation: true,
+          legalEntity: true,
+          workLocation: true,
+          employmentType: true,
+          status: true,
+          joinDate: true,
+          manager: true,
+        },
+      }),
+      prisma.leaveRequest.findMany({
+        where: { tenantId: ctx.tenantId, employeeName: ctx.userFullName },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+        select: {
+          id: true,
+          type: true,
+          startDate: true,
+          endDate: true,
+          daysCount: true,
+          status: true,
+          createdAt: true,
+        },
+      }),
+      prisma.attendanceRecord.findMany({
+        where: { tenantId: ctx.tenantId, employeeName: ctx.userFullName },
+        orderBy: { createdAt: "desc" },
+        take: 10,
+        select: {
+          id: true,
+          date: true,
+          checkIn: true,
+          checkOut: true,
+          totalDuration: true,
+          status: true,
+        },
+      }),
+    ]);
 
     return NextResponse.json({
       success: true,
-      profile: {
-        name: userFullName,
-        email: session.user.email,
-        code: employee?.code || "EMP-0100",
-        department: employee?.department || "People Operations",
-        designation: employee?.designation || "HR Operations Lead",
-        legalEntity: employee?.legalEntity || "Acme Holdings UAE Ltd",
-        workLocation: employee?.workLocation || "Dubai Internet City",
-        joinDate: employee?.joinDate || "2023-01-10",
+      profile: employee || {
+        name: ctx.userFullName,
+        email: ctx.session.user.email,
+        code: null,
+        designation: ctx.role,
+        department: null,
+        legalEntity: ctx.session.activeMembership?.tenant.name || "Organization",
+        workLocation: null,
+        status: "ACTIVE",
+        joinDate: null,
       },
-      balances: {
-        annualLeave: 18.5,
-        sickLeave: 12.0,
-        casualLeave: 3.0,
-        airTicketEntitlements: 1,
-      },
-      recentLeaves: leaveRequests,
-      recentAttendance: attendance,
+      leaveHistory,
+      attendanceLogs,
     });
   } catch (error) {
-    console.error("GET /api/self-service error:", error);
-    return NextResponse.json({ error: "Failed to fetch self-service data" }, { status: 500 });
+    return mapPrismaError(error, "Failed to fetch self-service data");
   }
 }
 
 export async function POST(req: Request) {
-  const session = await getCurrentSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  }
+  const ctx = await requireApiContext(req, { permission: "self_service:use" });
+  if (isErrorResponse(ctx)) return ctx;
 
-  const tenantId = session.user.memberships[0]?.tenantId;
-  if (!tenantId) {
-    return NextResponse.json({ error: "Tenant context required" }, { status: 400 });
-  }
+  const parsed = await parseJsonBody(req, selfServiceRequestSchema);
+  if (parsed.error) return parsed.error;
+
+  const { category, details } = parsed.data;
+  const tenantName = ctx.session.activeMembership?.tenant.name || "Organization";
 
   try {
-    const body = await req.json();
-    const { inquiryText, category } = body;
+    const wf = await prisma.$transaction(async (tx) => {
+      const code = await nextTenantCode(tx, ctx.tenantId, "WF", "WF", 1100, 4);
 
-    if (!inquiryText || typeof inquiryText !== "string" || !inquiryText.trim()) {
-      return NextResponse.json({ error: "Inquiry description is required" }, { status: 400 });
-    }
+      const created = await tx.workflowItem.create({
+        data: {
+          tenantId: ctx.tenantId,
+          code,
+          title: `HR Request: ${category}`,
+          type: category,
+          employee: ctx.userFullName,
+          details,
+          entity: tenantName,
+          level: "HR Operations",
+          sourceType: "SelfService",
+          status: "PENDING",
+        },
+        select: { id: true, code: true, title: true, status: true, createdAt: true },
+      });
 
-    const userFullName = `${session.user.firstName} ${session.user.lastName}`;
-    const wfCount = await prisma.workflowItem.count({ where: { tenantId } });
-    const wfCode = `WF-${String(wfCount + 1096).padStart(4, "0")}`;
-
-    const workflowItem = await prisma.workflowItem.create({
-      data: {
-        tenantId,
-        code: wfCode,
-        title: `HR Service Request: ${category || "General Inquiry"}`,
-        type: "HR Inquiry",
-        employee: userFullName,
-        details: inquiryText.trim().slice(0, 120),
-        entity: "Acme Holdings UAE Ltd",
-        level: "L1 HR Operations",
-        status: "PENDING",
-      },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        tenantId,
-        actorId: session.user.id,
-        action: "CREATE_HR_TICKET",
+      await writeAuditLog(tx, {
+        tenantId: ctx.tenantId,
+        actorId: ctx.userId,
+        action: "SELF_SERVICE_REQUEST",
         resource: "WorkflowItem",
-        resourceId: workflowItem.id,
-        details: { category, preview: inquiryText.trim().slice(0, 80) },
-      },
+        resourceId: created.id,
+        details: { category, code: created.code },
+        req,
+      });
+
+      return created;
     });
 
-    return NextResponse.json({
-      success: true,
-      message: `HR Inquiry submitted successfully as ${wfCode}.`,
-      workflowItem,
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: `Your ${category} request (${wf.code}) has been routed to HR.`,
+        workflow: wf,
+      },
+      { status: 201 }
+    );
   } catch (error) {
-    console.error("POST /api/self-service error:", error);
-    return NextResponse.json({ error: "Failed to submit HR request" }, { status: 500 });
+    return mapPrismaError(error, "Failed to submit self-service request");
   }
 }
-

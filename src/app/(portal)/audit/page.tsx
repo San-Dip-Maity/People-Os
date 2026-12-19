@@ -104,13 +104,30 @@ export default function AuditPage() {
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() =>
-                toast.success(
-                  "Audit Trail Exported",
-                  "Tamper-evident compliance log exported as cryptographically verified CSV."
-                )
-              }
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#EEEEEE] dark:border-[#163854] hover:bg-zinc-100 dark:hover:bg-zinc-900 text-xs font-semibold transition-colors"
+              type="button"
+              onClick={async () => {
+                const params = new URLSearchParams();
+                if (filterAction !== "ALL") params.set("action", filterAction);
+                try {
+                  const res = await fetch(`/api/audit/export?${params.toString()}`);
+                  if (!res.ok) {
+                    const data = await res.json().catch(() => ({}));
+                    toast.error("Export Failed", data.error || "Unable to export audit trail.");
+                    return;
+                  }
+                  const blob = await res.blob();
+                  const url = URL.createObjectURL(blob);
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = `peopleos-audit-${new Date().toISOString().slice(0, 10)}.csv`;
+                  link.click();
+                  URL.revokeObjectURL(url);
+                  toast.success("Audit Trail Exported", "CSV downloaded successfully.");
+                } catch {
+                  toast.error("Network Error", "Could not download audit trail.");
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#EEEEEE] dark:border-[#163854] hover:bg-zinc-100 dark:hover:bg-zinc-900 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#167D8D]"
             >
               <Download className="w-3.5 h-3.5" />
               <span>Export Audit Trail</span>
@@ -139,17 +156,19 @@ export default function AuditPage() {
             </h3>
 
             <select
+              aria-label="Filter audit logs by action type"
               value={filterAction}
               onChange={(e) => setFilterAction(e.target.value)}
-              className="px-2.5 py-1 text-xs rounded-lg border border-[#EEEEEE] dark:border-[#163854] bg-[#fafafa] dark:bg-[#0a2134] text-zinc-700 dark:text-zinc-300 focus:outline-none"
+              className="px-2.5 py-1 text-xs rounded-lg border border-[#EEEEEE] dark:border-[#163854] bg-[#fafafa] dark:bg-[#0a2134] text-zinc-700 dark:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#167D8D]"
             >
               <option value="ALL">All Event Types</option>
               <option value="APPROVE">Approvals</option>
+              <option value="REJECT">Rejections</option>
               <option value="UPDATE">Updates</option>
+              <option value="CREATE">Onboarding / Create</option>
               <option value="LOGIN">Authentication</option>
-              <option value="AI_QUERY">AI Inquiries</option>
+              <option value="AI_COPILOT_QUERY">AI Inquiries</option>
               <option value="CLOCK_IN">Attendance Punches</option>
-              <option value="CREATE_EMPLOYEE">Onboarding</option>
             </select>
           </div>
 

@@ -68,52 +68,48 @@ export default function DashboardPage() {
   React.useEffect(() => {
     async function loadDashboardData() {
       try {
-        // Load live workflows
-        const wfRes = await fetch("/api/workflows");
-        if (wfRes.ok) {
-          const wfData = await wfRes.json();
-          if (wfData.workflows && wfData.workflows.length > 0) {
-            setPendingQueue(
-              wfData.workflows.map((w: {
+        const res = await fetch("/api/dashboard");
+        if (!res.ok) return;
+        const data = await res.json();
+
+        if (Array.isArray(data.pendingWorkflows)) {
+          setPendingQueue(
+            data.pendingWorkflows.map(
+              (w: {
                 id: string;
                 code?: string;
                 employee: string;
                 type: string;
                 details: string;
-                entity: string;
-                level: string;
+                entity?: string;
+                level?: string;
                 status: "PENDING" | "APPROVED" | "REJECTED";
               }) => ({
                 id: w.code || w.id,
                 employee: w.employee,
                 type: w.type,
                 details: w.details,
-                entity: w.entity,
-                level: w.level,
+                entity: w.entity || "",
+                level: w.level || "Approval",
                 badge: "bg-[#B9E4E8] text-[#071B2B]",
                 status: w.status,
-              }))
-            );
+              })
+            )
+          );
+        }
+
+        if (data.todayAttendance) {
+          const isIn = Boolean(
+            data.todayAttendance.checkIn && !data.todayAttendance.checkOut
+          );
+          setClockedIn(isIn);
+          if (data.todayAttendance.checkIn) {
+            setClockTime(data.todayAttendance.checkIn);
           }
         }
 
-        // Load live attendance punch state
-        const attRes = await fetch("/api/attendance");
-        if (attRes.ok) {
-          const attData = await attRes.json();
-          setClockedIn(attData.clockedIn);
-          if (attData.clockTime) {
-            setClockTime(attData.clockTime);
-          }
-        }
-
-        // Load employee headcount
-        const empRes = await fetch("/api/employees");
-        if (empRes.ok) {
-          const empData = await empRes.json();
-          if (empData.employees && empData.employees.length > 0) {
-            setHeadcount(1243 + empData.employees.length);
-          }
+        if (typeof data.stats?.employeeCount === "number") {
+          setHeadcount(data.stats.employeeCount);
         }
       } catch (err) {
         console.error("Failed to load dashboard data from database:", err);

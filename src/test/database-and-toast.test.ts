@@ -92,7 +92,9 @@ describe("Toast Notification System", () => {
   });
 });
 
-describe("Database Persistence Operations (Prisma & Neon PostgreSQL)", () => {
+describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
+  "Database Persistence Operations (Prisma & Neon PostgreSQL)",
+  () => {
   it("persists employee records and queries them properly by tenant", async () => {
     const tenant = await prisma.tenant.findUnique({
       where: { slug: "acme-global" },
