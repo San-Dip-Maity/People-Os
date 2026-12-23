@@ -13,20 +13,14 @@ test.describe("PeopleOS Dashboard E2E Browser Testing", () => {
     await expect(page.getByText("PeopleOS").first()).toBeVisible();
     await expect(page.getByText("People Operations Platform")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Operations Command Center" })).toBeVisible();
-    await expect(page.getByText("Tenant: Acme Global (UAE / IND)")).toBeVisible();
 
-    // 3. Validate AI Insights banner
-    await expect(
-      page.getByText("AI Workforce Insight • Effective Date Aware")
-    ).toBeVisible();
-
-    // 4. Validate KPI cards
+    // 3. KPI cards show this organization's own records
+    const summary = await (await page.request.get("/api/dashboard")).json();
+    const headcount = page.getByRole("link", { name: /Total Headcount/ });
+    await expect(headcount).toContainText(String(summary.stats.employeeCount));
     await expect(page.getByText("Total Headcount")).toBeVisible();
-    await expect(page.getByText("1,248")).toBeVisible();
     await expect(page.getByText("Today's Attendance")).toBeVisible();
-    await expect(page.getByText("96.4%")).toBeVisible();
-    await expect(page.getByText("Pending Approvals")).toBeVisible();
-    await expect(page.getByText("Leaves, Regularizations & Air")).toBeVisible();
+    await expect(page.getByText("Pending Approvals", { exact: true })).toBeVisible();
 
     // Take screenshot of Light Mode
     const screenshotDir = path.resolve(process.cwd(), "public/screenshots");
@@ -44,7 +38,7 @@ test.describe("PeopleOS Dashboard E2E Browser Testing", () => {
     await expect(
       page.getByRole("button", { name: /Clock Out for Today/i })
     ).toBeVisible();
-    await expect(page.getByText("07h 42m")).toBeVisible();
+    await expect(page.getByText("Clocked in", { exact: true }).first()).toBeVisible();
 
     // 6. Test Theme Toggle (Light -> Dark)
     const themeButton = page.getByRole("button", { name: /Toggle theme/i });
@@ -68,7 +62,7 @@ test.describe("PeopleOS Dashboard E2E Browser Testing", () => {
     // 7. Test User Profile Dropdown
     const profileButton = page.getByText("Alex Morgan").first();
     await profileButton.click();
-    await expect(page.getByText("alex.morgan@acmetech.com")).toBeVisible();
+    await expect(page.getByText(process.env.E2E_ADMIN_EMAIL ?? "").first()).toBeVisible();
     await expect(page.getByText("Security & MFA")).toBeVisible();
     await expect(page.getByText("Sign Out")).toBeVisible();
   });

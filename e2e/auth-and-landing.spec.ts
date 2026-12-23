@@ -19,8 +19,8 @@ test.describe("PeopleOS — Complete Application, Landing Page & Auth Verificati
     // 3. Verify sections exist and are populated
     await expect(page.getByText("Multi-Tenant & Multi-Entity Isolation")).toBeVisible();
     await expect(page.getByText("16 Integrated Enterprise HRMS Modules")).toBeVisible();
-    await expect(page.getByText("AI Copilot for People Operations & Policy Guidance")).toBeVisible();
-    await expect(page.getByText("Enterprise-Grade Data Isolation & Compliance")).toBeVisible();
+    await expect(page.getByText("Ask about your workforce in plain words")).toBeVisible();
+    await expect(page.getByText("Data isolation and access control")).toBeVisible();
 
     // 4. Click Sign In CTA from landing page header
     const signInBtn = page.getByRole("link", { name: "Sign In", exact: true }).first();

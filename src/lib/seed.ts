@@ -341,9 +341,9 @@ export async function seedDatabase() {
       data: {
         tenantId: tenant.id,
         cycleName: "November 2026",
-        grossAmount: "$1,428,500.00",
-        statutoryDeductions: "$142,320.50",
-        netAmount: "$1,286,179.50",
+        grossAmount: "1428500.00",
+        statutoryDeductions: "142320.50",
+        netAmount: "1286179.50",
         status: "PREVIEW",
         locked: false,
       },
@@ -357,10 +357,10 @@ export async function seedDatabase() {
           employeeName: "Sarah Connor (EMP-0101)",
           legalEntity: "Acme Holdings UAE Ltd",
           currency: "AED",
-          baseSalary: "28,000.00",
-          allowances: "4,500.00",
+          baseSalary: "28000.00",
+          allowances: "4500.00",
           deductions: "0.00",
-          netPayable: "32,500.00",
+          netPayable: "32500.00",
         },
         {
           tenantId: tenant.id,
@@ -368,10 +368,10 @@ export async function seedDatabase() {
           employeeName: "Rajesh Kumar (EMP-0102)",
           legalEntity: "Acme Holdings UAE Ltd",
           currency: "AED",
-          baseSalary: "18,500.00",
-          allowances: "2,200.00",
+          baseSalary: "18500.00",
+          allowances: "2200.00",
           deductions: "0.00",
-          netPayable: "20,700.00",
+          netPayable: "20700.00",
         },
         {
           tenantId: tenant.id,
@@ -379,10 +379,10 @@ export async function seedDatabase() {
           employeeName: "Daniel Lee (EMP-0103)",
           legalEntity: "Acme Americas Corp",
           currency: "USD",
-          baseSalary: "12,500.00",
-          allowances: "1,000.00",
-          deductions: "2,850.00",
-          netPayable: "10,650.00",
+          baseSalary: "12500.00",
+          allowances: "1000.00",
+          deductions: "2850.00",
+          netPayable: "10650.00",
         },
       ],
     });
@@ -607,6 +607,15 @@ export async function seedDatabase() {
       ],
     });
     console.log("Seeded initial notifications");
+  }
+
+  // Seeded records use fixed codes, so new records must continue after them.
+  for (const [key, value] of [["EMP", 105], ["REQ", 103]] as const) {
+    await prisma.tenantCounter.upsert({
+      where: { tenantId_key: { tenantId: tenant.id, key } },
+      create: { tenantId: tenant.id, key, value },
+      update: {},
+    });
   }
 
   return { tenant, user };

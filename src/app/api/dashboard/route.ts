@@ -23,6 +23,12 @@ export async function GET(req: Request) {
       ctx.session.user.isSuperAdmin
     );
 
+    const canReadPayroll = hasPermission(
+      ctx.role,
+      "payroll:read",
+      ctx.session.user.isSuperAdmin
+    );
+
     const wfWhere = canReadAllWorkflows
       ? { tenantId: ctx.tenantId, status: "PENDING" }
       : { tenantId: ctx.tenantId, status: "PENDING", employee: ctx.userFullName };
@@ -34,6 +40,10 @@ export async function GET(req: Request) {
       pendingWorkflows,
       todayAttendance,
       recentLeaveCount,
+      pendingWorkflowCount,
+      checkedInToday,
+      legalEntities,
+      latestPayroll,
     ] = await Promise.all([
       prisma.employee.count({ where: { tenantId: ctx.tenantId } }),
       prisma.leaveRequest.count({ where: { tenantId: ctx.tenantId, status: "PENDING" } }),
@@ -51,6 +61,8 @@ export async function GET(req: Request) {
           type: true,
           employee: true,
           details: true,
+          entity: true,
+          level: true,
           status: true,
           createdAt: true,
         },
@@ -71,6 +83,18 @@ export async function GET(req: Request) {
         },
       }),
       prisma.leaveRequest.count({ where: { tenantId: ctx.tenantId } }),
+      prisma.workflowItem.count({ where: wfWhere }),
+      prisma.attendanceRecord.count({
+        where: { tenantId: ctx.tenantId, date: today, checkIn: { not: null } },
+      }),
+      prisma.employee.groupBy({ by: ["legalEntity"], where: { tenantId: ctx.tenantId } }),
+      canReadPayroll
+        ? prisma.payrollRun.findFirst({
+            where: { tenantId: ctx.tenantId },
+            orderBy: { createdAt: "desc" },
+            select: { cycleName: true, status: true },
+          })
+        : null,
     ]);
 
     return NextResponse.json({
@@ -79,9 +103,14 @@ export async function GET(req: Request) {
         employeeCount,
         pendingLeaveCount,
         openRequisitionCount,
-        pendingWorkflowCount: pendingWorkflows.length,
+        pendingWorkflowCount,
+        checkedInToday,
+        legalEntityCount: legalEntities.length,
         totalLeaveRequests: recentLeaveCount,
       },
+      tenantName: ctx.session.activeMembership?.tenant.name ?? null,
+      canReadPayroll,
+      latestPayroll,
       pendingWorkflows,
       todayAttendance: todayAttendance || {
         date: today,

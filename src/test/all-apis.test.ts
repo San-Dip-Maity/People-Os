@@ -9,21 +9,24 @@ vi.mock("@/lib/auth", async () => {
     getCurrentSession: vi.fn(async () => {
       const tenant = await prisma.tenant.findUnique({ where: { slug: "acme-global" } });
       const user = await prisma.user.findFirst({ where: { email: "admin@peopleos.dev" } });
+      const membership = {
+        id: "mock-mem-id",
+        tenantId: tenant?.id || "mock-tenant-id",
+        role: "ORG_ADMIN",
+        tenant,
+      };
       return {
         id: "mock-session-id",
+        userId: user?.id || "mock-user-id",
+        activeTenantId: membership.tenantId,
+        activeMembership: membership,
         user: {
           id: user?.id || "mock-user-id",
           email: "admin@peopleos.dev",
           firstName: "Alex",
           lastName: "Morgan",
           isSuperAdmin: true,
-          memberships: [
-            {
-              id: "mock-mem-id",
-              tenantId: tenant?.id || "mock-tenant-id",
-              role: "ORG_ADMIN",
-            },
-          ],
+          memberships: [membership],
         },
       };
     }),
@@ -110,7 +113,7 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
     expect(postData.requisition.code).toBeDefined();
@@ -156,7 +159,7 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
     expect(postData.goal.id).toBeDefined();
@@ -200,7 +203,7 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
     expect(postData.document.id).toBeDefined();
@@ -224,22 +227,27 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
-    expect(getData.entities.length).toBeGreaterThanOrEqual(1);
-    expect(getData.locations.length).toBeGreaterThanOrEqual(1);
-    expect(getData.departments.length).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(getData.entities)).toBe(true);
+    expect(Array.isArray(getData.locations)).toBe(true);
+    expect(Array.isArray(getData.departments)).toBe(true);
 
     const postReq = new Request("http://localhost:3000/api/organization", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        type: "effective_transfer",
-        payload: { employee: "Sarah Connor", location: "Dubai Internet City" },
+        type: "DEPARTMENT",
+        name: "Test Department",
+        leadName: "Sarah Connor",
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
+    expect(postData.record.name).toBe("Test Department");
+
+    // Cleanup
+    await prisma.department.delete({ where: { id: postData.record.id } });
   }, 35000);
 
   it("GET and POST /api/holidays (location-scoped calendars)", async () => {
@@ -251,8 +259,8 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
     expect(getRes.status).toBe(200);
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
-    expect(getData.holidays.UAE).toBeDefined();
-    expect(getData.holidays.IND).toBeDefined();
+    expect(getData.grouped.UAE).toBeDefined();
+    expect(getData.grouped.IND).toBeDefined();
 
     // 2. POST add holiday
     const postReq = new Request("http://localhost:3000/api/holidays", {
@@ -267,7 +275,7 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
     expect(postData.holiday.id).toBeDefined();
@@ -297,7 +305,7 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
     expect(postData.timesheet.id).toBeDefined();
@@ -333,7 +341,7 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
     expect(postData.notification.id).toBeDefined();
@@ -380,7 +388,7 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
     expect(getData.logs.length).toBeGreaterThanOrEqual(1);
   }, 35000);
 
-  it("POST /api/copilot (AI workforce assistant)", async () => {
+  it("POST /api/copilot (rule-based assistant)", async () => {
     const { POST } = await import("@/app/api/copilot/route");
 
     const postReq = new Request("http://localhost:3000/api/copilot", {
@@ -392,9 +400,8 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
     expect(postRes.status).toBe(200);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
-    expect(postData.replyText).toContain("Annual Leave");
-    expect(postData.citation).toBeDefined();
-    expect(postData.citation.policyTitle).toBeDefined();
+    expect(postData.mode).toBe("rule-based-preview");
+    expect(postData.reply).toContain("leave summary");
   }, 35000);
 
   it("GET and POST /api/self-service (employee self-service portal)", async () => {
@@ -406,25 +413,25 @@ describe.skipIf(process.env.RUN_DB_INTEGRATION_TESTS !== "1")(
     const getData = await getRes.json();
     expect(getData.success).toBe(true);
     expect(getData.profile).toBeDefined();
-    expect(getData.balances).toBeDefined();
-    expect(getData.balances.annualLeave).toBeDefined();
+    expect(Array.isArray(getData.leaveHistory)).toBe(true);
+    expect(Array.isArray(getData.attendanceLogs)).toBe(true);
 
     // 2. POST HR ticket
     const postReq = new Request("http://localhost:3000/api/self-service", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        category: "Salary Certificate Request",
-        inquiryText: "Need official salary certificate for bank loan processing.",
+        category: "Salary Certificate",
+        details: "Need official salary certificate for bank loan processing.",
       }),
     });
     const postRes = await POST(postReq);
-    expect(postRes.status).toBe(200);
+    expect(postRes.status).toBe(201);
     const postData = await postRes.json();
     expect(postData.success).toBe(true);
-    expect(postData.workflowItem.code).toBeDefined();
+    expect(postData.workflow.code).toBeDefined();
 
     // Cleanup
-    await prisma.workflowItem.delete({ where: { id: postData.workflowItem.id } });
+    await prisma.workflowItem.delete({ where: { id: postData.workflow.id } });
   }, 35000);
 });

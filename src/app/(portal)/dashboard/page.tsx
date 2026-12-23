@@ -7,11 +7,9 @@ import {
   Clock,
   AlertCircle,
   ArrowUpRight,
-  Sparkles,
   CheckCircle2,
   XCircle,
   ChevronRight,
-  TrendingUp,
 } from "lucide-react";
 import Link from "next/link";
 import { toast } from "@/components/ui/toast";
@@ -27,50 +25,41 @@ interface PendingItem {
   status: "PENDING" | "APPROVED" | "REJECTED";
 }
 
+interface DashboardSummary {
+  tenantName: string | null;
+  canReadPayroll: boolean;
+  latestPayroll: { cycleName: string; status: string } | null;
+  stats: {
+    employeeCount: number;
+    pendingLeaveCount: number;
+    pendingWorkflowCount: number;
+    checkedInToday: number;
+    legalEntityCount: number;
+  };
+}
+
+function plural(count: number, one: string, many: string) {
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
 export default function DashboardPage() {
   const [clockedIn, setClockedIn] = React.useState(false);
-  const [clockTime, setClockTime] = React.useState("09:00 AM");
-  const [headcount, setHeadcount] = React.useState(1248);
-  const [pendingQueue, setPendingQueue] = React.useState<PendingItem[]>([
-    {
-      id: "WF-1092",
-      employee: "Sarah Connor",
-      type: "Annual Leave",
-      details: "5 days (Nov 15 - Nov 20)",
-      entity: "Acme UAE Ltd",
-      level: "L2 HR Approval",
-      badge: "bg-[#B9E4E8] text-[#071B2B]",
-      status: "PENDING",
-    },
-    {
-      id: "WF-1093",
-      employee: "Rajesh Kumar",
-      type: "Attendance Regularization",
-      details: "Missing Check-Out (Nov 4)",
-      entity: "Acme India Pvt Ltd",
-      level: "L1 Manager Approval",
-      badge: "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300",
-      status: "PENDING",
-    },
-    {
-      id: "WF-1094",
-      employee: "Daniel Lee",
-      type: "Air Entitlement Claim",
-      details: "Annual Flight Ticket (2 Yrs Service)",
-      entity: "Acme UAE Ltd",
-      level: "L2 HR & Finance",
-      badge: "bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300",
-      status: "PENDING",
-    },
-  ]);
+  const [clockTime, setClockTime] = React.useState("");
+  const [summary, setSummary] = React.useState<DashboardSummary | null>(null);
+  const [loadFailed, setLoadFailed] = React.useState(false);
+  const [pendingQueue, setPendingQueue] = React.useState<PendingItem[]>([]);
 
   // Load live data from database on mount
   React.useEffect(() => {
     async function loadDashboardData() {
       try {
         const res = await fetch("/api/dashboard");
-        if (!res.ok) return;
+        if (!res.ok) {
+          setLoadFailed(true);
+          return;
+        }
         const data = await res.json();
+        setSummary(data);
 
         if (Array.isArray(data.pendingWorkflows)) {
           setPendingQueue(
@@ -107,19 +96,15 @@ export default function DashboardPage() {
             setClockTime(data.todayAttendance.checkIn);
           }
         }
-
-        if (typeof data.stats?.employeeCount === "number") {
-          setHeadcount(data.stats.employeeCount);
-        }
       } catch (err) {
         console.error("Failed to load dashboard data from database:", err);
+        setLoadFailed(true);
       }
     }
     loadDashboardData();
   }, []);
 
   const handleClockToggle = async () => {
-    const nextState = !clockedIn;
     try {
       const res = await fetch("/api/attendance", {
         method: "POST",
@@ -133,37 +118,22 @@ export default function DashboardPage() {
         return;
       }
 
-      setClockedIn(data.clockedIn);
-      if (data.clockTime) {
-        setClockTime(data.clockTime);
-      }
-
-      if (data.clockedIn) {
-        toast.success(
-          "Punch In Successful",
-          `Web punch recorded at ${data.clockTime}. Committed to database.`
-        );
-      } else {
-        toast.info(
-          "Punch Out Successful",
-          `Clocked out at ${data.clockTime}. Attendance updated.`
-        );
-      }
+      const isIn = Boolean(data.record.checkIn && !data.record.checkOut);
+      setClockedIn(isIn);
+      if (isIn) setClockTime(data.record.checkIn);
+      toast.success(isIn ? "Clocked in" : "Clocked out", data.message);
     } catch (err) {
       console.error("Attendance toggle error:", err);
-      // Fallback local update
-      setClockedIn(nextState);
-      toast.warning("Network Notice", "Punch recorded locally, syncing to server.");
+      toast.error("Punch not recorded", "The server could not be reached. Please try again.");
     }
   };
 
   const handleDecision = async (id: string, decision: "APPROVED" | "REJECTED") => {
-    // Optimistic UI update
-    setPendingQueue((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, status: decision } : item
-      )
-    );
+    const setStatus = (status: PendingItem["status"]) =>
+      setPendingQueue((prev) => prev.map((item) => (item.id === id ? { ...item, status } : item)));
+
+    // Optimistic UI update, undone below if the server refuses
+    setStatus(decision);
 
     try {
       const res = await fetch("/api/workflows", {
@@ -174,6 +144,7 @@ export default function DashboardPage() {
       const data = await res.json();
 
       if (!res.ok) {
+        setStatus("PENDING");
         toast.error("Decision Failed", data.error || "Failed to commit decision to database.");
         return;
       }
@@ -191,11 +162,16 @@ export default function DashboardPage() {
       }
     } catch (err) {
       console.error("Workflow decision error:", err);
+      setStatus("PENDING");
       toast.error("Network Error", "Could not reach database.");
     }
   };
 
-  const activePendingCount = pendingQueue.filter((p) => p.status === "PENDING").length;
+  // The queue shows the latest ten items, so subtract decisions made here from the full count.
+  const decidedHere = pendingQueue.filter((p) => p.status !== "PENDING").length;
+  const stats = summary?.stats;
+  const showValue = (value: string | number | undefined) =>
+    value !== undefined ? value : loadFailed ? "Unavailable" : <span aria-busy="true" aria-label="Loading" className="inline-block h-6 w-14 rounded bg-zinc-200 dark:bg-zinc-800 animate-pulse" />;
 
   return (
     <>
@@ -207,40 +183,15 @@ export default function DashboardPage() {
               Operations Command Center
             </h1>
             <p className="text-supporting text-zinc-500 dark:text-zinc-400">
-              Real-time workforce intelligence and human capital telemetry.
+              Headcount, attendance and approvals for your organization.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#eaf7f9] text-[#071B2B] dark:bg-[#0c263d] dark:text-[#B9E4E8] border border-[#B9E4E8] dark:border-[#163854]">
-              <span className="w-2 h-2 rounded-full bg-[#167D8D] animate-pulse" />
-              Tenant: Acme Global (UAE / IND)
+          {summary?.tenantName && (
+            <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-[#eaf7f9] text-[#071B2B] dark:bg-[#0c263d] dark:text-[#B9E4E8] border border-[#B9E4E8] dark:border-[#163854]">
+              {summary.tenantName}
             </span>
-          </div>
-        </div>
-
-        {/* AI People Intelligence Insight Banner */}
-        <div className="relative overflow-hidden rounded-xl border border-[#B9E4E8] dark:border-[#163854] bg-gradient-to-r from-[#eaf7f9] via-white to-white dark:from-[#0c263d] dark:via-[#071B2B] dark:to-[#071B2B] p-4 sm:p-5 shadow-xs">
-          <div className="flex items-start gap-3.5">
-            <div className="p-2 rounded-lg bg-[#167D8D] text-white shrink-0 shadow-sm shadow-[#167D8D]/20">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div className="flex-1 min-w-0 space-y-1">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-[#167D8D] dark:text-[#B9E4E8]">
-                  AI Workforce Insight • Effective Date Aware
-                </h4>
-                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Updated 5m ago
-                </span>
-              </div>
-              <p className="text-body text-zinc-700 dark:text-zinc-300">
-                Notice: 3 employees transferred between <strong>UAE Legal Entity</strong> and{" "}
-                <strong>Bangalore Work Location</strong> have their India Holiday Calendar
-                effective from next Monday. No leave conflict detected.
-              </p>
-            </div>
-          </div>
+          )}
         </div>
 
         {/* KPI Metric Cards */}
@@ -260,14 +211,11 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-2xl font-bold tracking-tight text-[#071B2B] dark:text-[#f0f7f9]">
-                {headcount.toLocaleString()}
-              </span>
-              <span className="inline-flex items-center text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-                <TrendingUp className="w-3 h-3 mr-0.5" /> +4.2%
+                {showValue(stats?.employeeCount.toLocaleString())}
               </span>
             </div>
             <p className="text-supporting text-zinc-500 dark:text-zinc-400">
-              Across 3 legal entities & 5 offices
+              {stats ? `Across ${plural(stats.legalEntityCount, "legal entity", "legal entities")}` : "Employee records"}
             </p>
           </Link>
 
@@ -286,14 +234,11 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-2xl font-bold tracking-tight text-[#071B2B] dark:text-[#f0f7f9]">
-                96.4%
-              </span>
-              <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                1,203 Present
+                {showValue(stats?.checkedInToday.toLocaleString())}
               </span>
             </div>
             <p className="text-supporting text-zinc-500 dark:text-zinc-400">
-              28 on approved leave, 17 remote
+              {stats ? `Checked in, of ${plural(stats.employeeCount, "employee", "employees")}` : "Checked in today"}
             </p>
           </Link>
 
@@ -312,14 +257,11 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-2xl font-bold tracking-tight text-[#071B2B] dark:text-[#f0f7f9]">
-                {activePendingCount}
-              </span>
-              <span className="text-xs font-semibold text-amber-600 dark:text-amber-400">
-                Queue active
+                {showValue(stats && Math.max(0, stats.pendingWorkflowCount - decidedHere))}
               </span>
             </div>
             <p className="text-supporting text-zinc-500 dark:text-zinc-400">
-              Leaves, Regularizations & Air
+              {stats ? `${plural(stats.pendingLeaveCount, "leave request", "leave requests")} pending` : "Approval queue"}
             </p>
           </Link>
 
@@ -338,14 +280,16 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-2xl font-bold tracking-tight text-[#071B2B] dark:text-[#f0f7f9]">
-                Nov 2026
+                {showValue(summary ? (summary.latestPayroll?.cycleName ?? "None") : undefined)}
               </span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-[#B9E4E8] text-[#071B2B]">
-                PREVIEW
-              </span>
+              {summary?.latestPayroll && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-[#B9E4E8] text-[#071B2B]">
+                  {summary.latestPayroll.status}
+                </span>
+              )}
             </div>
             <p className="text-supporting text-zinc-500 dark:text-zinc-400">
-              Cut-off: 24th Nov • In Audit Review
+              {summary && !summary.canReadPayroll ? "Your role cannot view payroll" : "Latest payroll run"}
             </p>
           </Link>
         </div>
@@ -357,10 +301,10 @@ export default function DashboardPage() {
             <div className="p-5 border-b border-[#EEEEEE] dark:border-[#163854] flex items-center justify-between">
               <div>
                 <h3 className="heading-card text-[#071B2B] dark:text-[#f0f7f9]">
-                  Pending Workflow Engine Approvals
+                  Pending approvals
                 </h3>
                 <p className="text-supporting text-zinc-500 dark:text-zinc-400">
-                  Unified multi-level queue across modules
+                  Latest requests from every module
                 </p>
               </div>
               <Link
@@ -439,18 +383,15 @@ export default function DashboardPage() {
                 <h3 className="heading-card text-[#071B2B] dark:text-[#f0f7f9]">
                   Self-Service Attendance
                 </h3>
-                <span className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
-                  Asia/Dubai (+04:00)
-                </span>
               </div>
 
               <div className="p-4 rounded-lg bg-[#fafafa] dark:bg-[#0a2134] border border-[#EEEEEE] dark:border-[#163854] text-center space-y-1">
                 <span className="text-2xl font-bold font-mono tracking-tight text-[#071B2B] dark:text-[#f0f7f9]">
-                  {clockedIn ? "07h 42m" : "00h 00m"}
+                  {clockedIn ? clockTime : "--:--"}
                 </span>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                   {clockedIn
-                    ? `Clocked in at ${clockTime}`
+                    ? "Clocked in"
                     : "Not clocked in today"}
                 </p>
               </div>

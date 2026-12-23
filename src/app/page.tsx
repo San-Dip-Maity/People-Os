@@ -54,7 +54,7 @@ export default function LandingPage() {
             </a>
             <a href="#ai" className="hover:text-[#167D8D] dark:hover:text-[#B9E4E8] transition-colors flex items-center gap-1">
               <Sparkles className="w-3.5 h-3.5 text-[#167D8D] dark:text-[#B9E4E8]" />
-              AI Copilot
+              Copilot
             </a>
             <a href="#security" className="hover:text-[#167D8D] dark:hover:text-[#B9E4E8] transition-colors">
               Security
@@ -85,7 +85,7 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
           <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full text-xs font-semibold bg-[#e8f4f6] dark:bg-[#12334f] text-[#167D8D] dark:text-[#B9E4E8] border border-[#B9E4E8] dark:border-[#163854] mb-6 animate-in fade-in slide-in-from-bottom-2 duration-500">
             <Sparkles className="w-3.5 h-3.5 text-[#167D8D] dark:text-[#B9E4E8]" />
-            Next-Gen Multi-Tenant People Operations & AI Platform
+            Multi-tenant HR platform
           </div>
 
           <h1 className="title-page text-[#071B2B] dark:text-white max-w-4xl mx-auto">
@@ -93,7 +93,7 @@ export default function LandingPage() {
           </h1>
 
           <p className="mt-6 text-body text-[#4a6173] dark:text-[#c2d3e0] max-w-3xl mx-auto">
-            Unify workforce directories, multi-entity payroll, time & shifts, leave policies, and autonomous approval workflows into one high-performance, AI-assisted platform.
+            Employee records, attendance, leave, payroll runs, recruitment and approvals in one place, with each organization&apos;s data kept separate.
           </p>
 
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3.5 sm:gap-4">
@@ -108,28 +108,28 @@ export default function LandingPage() {
               href="/login"
               className="w-full sm:w-auto px-6 py-3.5 text-btn text-[#071B2B] dark:text-[#f0f7f9] bg-[#EEEEEE] dark:bg-[#0c263d] hover:bg-[#e0e0e0] dark:hover:bg-[#12334f] border border-[#EEEEEE] dark:border-[#163854] rounded-xl transition-all flex items-center justify-center gap-2"
             >
-              Live Demo Login
+              Sign in to your workspace
               <ChevronRight className="w-4 h-4 text-[#167D8D] dark:text-[#B9E4E8]" />
             </Link>
           </div>
 
-          {/* Metric Highlights Banner */}
+          {/* What is in the product today */}
           <div className="mt-16 grid grid-cols-2 md:grid-cols-4 gap-4 max-w-5xl mx-auto">
             <div className="p-4 rounded-xl bg-white dark:bg-[#0c263d] border border-[#EEEEEE] dark:border-[#163854] text-center shadow-xs">
-              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">99.98%</div>
-              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">Attendance & Shift Fidelity</div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">16</div>
+              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">HR modules</div>
             </div>
             <div className="p-4 rounded-xl bg-white dark:bg-[#0c263d] border border-[#EEEEEE] dark:border-[#163854] text-center shadow-xs">
-              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">100+</div>
-              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">Jurisdictions & Legal Entities</div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">6</div>
+              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">User roles, deny by default</div>
             </div>
             <div className="p-4 rounded-xl bg-white dark:bg-[#0c263d] border border-[#EEEEEE] dark:border-[#163854] text-center shadow-xs">
-              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">4.5x</div>
-              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">Faster Approval Workflows</div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">CSV</div>
+              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">Payroll and audit exports</div>
             </div>
             <div className="p-4 rounded-xl bg-white dark:bg-[#0c263d] border border-[#EEEEEE] dark:border-[#163854] text-center shadow-xs">
-              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">SOC2</div>
-              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">Type II & Multi-Tenant Isolated</div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-[#167D8D] dark:text-[#B9E4E8]">JSON</div>
+              <div className="text-supporting text-[#4a6173] dark:text-[#8ca3b5] mt-1 font-medium">Personal data export</div>
             </div>
           </div>
         </div>
@@ -146,7 +146,7 @@ export default function LandingPage() {
               Engineered for Scalable Workforce Governance
             </p>
             <p className="mt-4 text-body text-[#4a6173] dark:text-[#8ca3b5]">
-              Traditional HR tools isolate departments. PeopleOS provides unified schema isolation, automated audits, and continuous multi-tenant governance.
+              Every module shares the same tenant scoping, permission checks and audit log.
             </p>
           </div>
 
@@ -159,7 +159,7 @@ export default function LandingPage() {
                 Multi-Tenant & Multi-Entity Isolation
               </h3>
               <p className="mt-2.5 text-body text-[#4a6173] dark:text-[#8ca3b5]">
-                Operate separate legal entities, branches, and subsidiaries under one tenant with strict data scoping, custom currencies, and localized tax profiles.
+                Keep several legal entities, work locations and departments under one organization, scoped to that organization on the server.
               </p>
             </div>
 
@@ -171,7 +171,7 @@ export default function LandingPage() {
                 Unified Workflow Orchestration
               </h3>
               <p className="mt-2.5 text-body text-[#4a6173] dark:text-[#8ca3b5]">
-                Multi-level approval chains for leaves, compensation adjustments, and expense disbursements with policy-backed validation rules.
+                Leave, attendance corrections and timesheets go to one approval queue. A decision there updates the original request.
               </p>
             </div>
 
@@ -183,7 +183,7 @@ export default function LandingPage() {
                 Audited & Role-Based Security
               </h3>
               <p className="mt-2.5 text-body text-[#4a6173] dark:text-[#8ca3b5]">
-                Granular RBAC down to field-level visibility with tamper-evident audit logs capturing actor, timestamp, IP, and payload state changes.
+                Each API route checks the user&apos;s role first, and changes are written to an audit log with who, when and where from.
               </p>
             </div>
           </div>
@@ -227,7 +227,7 @@ export default function LandingPage() {
               },
               {
                 title: "Leave Management",
-                desc: "Configurable accruals, air ticket entitlements, balance ledgers, and approvals.",
+                desc: "Leave requests, day counts and approvals.",
                 icon: Calendar,
                 href: "/leave",
               },
@@ -239,67 +239,67 @@ export default function LandingPage() {
               },
               {
                 title: "Attendance & Shifts",
-                desc: "Biometric integration ready, shift rotation schedules, and overtime rules.",
+                desc: "Clock in and out, worked hours, and correction requests.",
                 icon: Clock,
                 href: "/attendance",
               },
               {
                 title: "Timesheets",
-                desc: "Project-level time tracking, billable hours, and managerial sign-offs.",
+                desc: "Time entries with manager approval.",
                 icon: TrendingUp,
                 href: "/timesheets",
               },
               {
                 title: "Payroll & Comp",
-                desc: "Multi-entity salary disbursement, tax withholdings, and pay slip vaults.",
+                desc: "Payroll runs with gross, deductions and net amounts, plus CSV export.",
                 icon: DollarSign,
                 href: "/payroll",
               },
               {
                 title: "Talent Acquisition",
-                desc: "Job requisition workflows, applicant tracking pipeline, and interview scoring.",
+                desc: "Job openings and a candidate pipeline.",
                 icon: Briefcase,
                 href: "/recruitment",
               },
               {
                 title: "Performance & OKRs",
-                desc: "Goal setting, 360-degree feedback cycles, and continuous performance reviews.",
+                desc: "Company, department and individual goals with progress tracking.",
                 icon: TrendingUp,
                 href: "/performance",
               },
               {
                 title: "Document Vault",
-                desc: "Encrypted contracts, ID proofs, visa expiries, and confidential storage.",
+                desc: "A register of documents, categories and expiry dates.",
                 icon: FileText,
                 href: "/documents",
               },
               {
                 title: "Workflow Engine",
-                desc: "Multi-step visual approval workflows with conditional routing rules.",
+                desc: "One queue for pending approvals across modules.",
                 icon: GitBranch,
                 href: "/workflows",
               },
               {
                 title: "Notification Center",
-                desc: "Centralized broadcast system with policy alerts and pending tasks.",
+                desc: "In-app alerts and pending tasks.",
                 icon: Bell,
                 href: "/notifications",
               },
               {
                 title: "Audit & Compliance",
-                desc: "Immutable change logs, security compliance logs, and exportable audits.",
+                desc: "A filterable change log with CSV export.",
                 icon: Shield,
                 href: "/audit",
               },
               {
                 title: "Tenant Settings",
-                desc: "Custom currencies, fiscal calendars, branding, and policy rules.",
+                desc: "Organization details, currency and time zone.",
                 icon: Lock,
                 href: "/settings",
               },
               {
-                title: "AI People Copilot",
-                desc: "Intelligent policy assistant, workforce trends, and natural language analytics.",
+                title: "People Copilot",
+                desc: "Quick answers about headcount, leave, attendance and approvals.",
                 icon: Sparkles,
                 href: "/copilot",
               },
@@ -333,21 +333,21 @@ export default function LandingPage() {
             <div>
               <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-[#e8f4f6] dark:bg-[#12334f] text-[#167D8D] dark:text-[#B9E4E8] mb-4">
                 <Sparkles className="w-3.5 h-3.5" />
-                Intelligent People Assistant
+                Rule-based assistant
               </div>
               <h2 className="heading-section text-[#071B2B] dark:text-white text-3xl sm:text-4xl">
-                AI Copilot for People Operations & Policy Guidance
+                Ask about your workforce in plain words
               </h2>
               <p className="mt-4 text-body text-[#4a6173] dark:text-[#8ca3b5]">
-                Empower HR leaders and employees with contextual intelligence. PeopleOS Copilot analyzes policy handbooks, attendance trends, and payroll variances in seconds.
+                The Copilot matches your question to a topic and answers from your organization&apos;s current records. It does not send data to an external AI model.
               </p>
 
               <div className="mt-8 space-y-4">
                 {[
-                  "Ask questions about company leave entitlements and regional statutory holidays.",
-                  "Detect attendance anomalies and shift conflicts before payroll cutoff.",
-                  "Draft performance review summaries and job descriptions automatically.",
-                  "Enforce zero data leakage with strict tenant-scoped AI boundaries.",
+                  "How many employees are active or in probation.",
+                  "Which leave requests are pending or approved.",
+                  "How many people have checked in today.",
+                  "How many approvals are waiting.",
                 ].map((item, i) => (
                   <div key={i} className="flex items-start gap-3">
                     <div className="p-0.5 rounded-full bg-[#167D8D] text-white mt-1 shrink-0">
@@ -363,7 +363,7 @@ export default function LandingPage() {
                   href="/signup"
                   className="btn-primary"
                 >
-                  Experience AI Copilot
+                  Create a workspace
                   <ArrowRight className="w-4 h-4 ml-2" />
                 </Link>
               </div>
@@ -380,7 +380,7 @@ export default function LandingPage() {
 
               <div className="p-3 rounded-lg bg-[#0c263d] text-[#c2d3e0] border border-[#163854]">
                 <span className="font-semibold text-[#B9E4E8]">User: </span>
-                How many days of Annual Leave is an employee entitled to under the UAE entity after 1 year?
+                What is our headcount?
               </div>
 
               <div className="p-3.5 rounded-lg bg-[#0c263d] border border-[#167D8D] text-white font-sans space-y-2">
@@ -389,10 +389,10 @@ export default function LandingPage() {
                   PeopleOS Assistant:
                 </div>
                 <p className="text-xs leading-relaxed text-[#f0f7f9]">
-                  Under UAE Federal Decree Law No. 33 and your Acme Holdings UAE policy, employees who have completed one continuous year of service are entitled to <strong>30 calendar days</strong> of paid annual leave. Accrual is calculated at 2.5 days per month.
+                  Acme Global currently has 42 employee record(s): 38 active and 4 in probation.
                 </p>
                 <div className="text-[10px] text-[#8ca3b5] font-mono">
-                  Source: Acme-UAE-Leave-Policy-2026.pdf (Section 4.1)
+                  Example answer
                 </div>
               </div>
             </div>
@@ -405,13 +405,13 @@ export default function LandingPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="text-center max-w-3xl mx-auto mb-16">
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#167D8D] dark:text-[#B9E4E8]">
-              Zero-Trust Security
+              Security
             </h2>
             <p className="mt-2 heading-section text-[#071B2B] dark:text-white">
-              Enterprise-Grade Data Isolation & Compliance
+              Data isolation and access control
             </p>
             <p className="mt-4 text-body text-[#4a6173] dark:text-[#8ca3b5]">
-              People data is your most sensitive asset. PeopleOS is built with defense-in-depth isolation at every layer of the stack.
+              People data is your most sensitive asset. These checks run on the server for every request.
             </p>
           </div>
 
@@ -426,17 +426,17 @@ export default function LandingPage() {
 
             <div className="p-6 rounded-xl bg-white dark:bg-[#0c263d] border border-[#EEEEEE] dark:border-[#163854]">
               <Lock className="w-8 h-8 text-[#167D8D] dark:text-[#B9E4E8] mb-4" />
-              <h3 className="heading-card text-[#071B2B] dark:text-white">Encrypted Sessions</h3>
+              <h3 className="heading-card text-[#071B2B] dark:text-white">Secure Sessions</h3>
               <p className="mt-2 text-supporting text-[#4a6173] dark:text-[#8ca3b5]">
-                Cryptographically signed 32-byte session tokens stored in HttpOnly, Secure, SameSite cookies with automatic expiration.
+                Random 32-byte session tokens in HttpOnly cookies. Only a hash of each token is stored, and sessions expire.
               </p>
             </div>
 
             <div className="p-6 rounded-xl bg-white dark:bg-[#0c263d] border border-[#EEEEEE] dark:border-[#163854]">
               <FileText className="w-8 h-8 text-[#167D8D] dark:text-[#B9E4E8] mb-4" />
-              <h3 className="heading-card text-[#071B2B] dark:text-white">Complete Audit Trails</h3>
+              <h3 className="heading-card text-[#071B2B] dark:text-white">Audit Trail</h3>
               <p className="mt-2 text-supporting text-[#4a6173] dark:text-[#8ca3b5]">
-                Every create, update, delete, approval, and authentication event is immutably logged with actor, timestamp, and IP address.
+                Changes and approvals are logged with the person, time and IP address. The API offers no way to edit the log.
               </p>
             </div>
 
@@ -444,7 +444,7 @@ export default function LandingPage() {
               <CheckCircle2 className="w-8 h-8 text-[#167D8D] dark:text-[#B9E4E8] mb-4" />
               <h3 className="heading-card text-[#071B2B] dark:text-white">Fine-Grained RBAC</h3>
               <p className="mt-2 text-supporting text-[#4a6173] dark:text-[#8ca3b5]">
-                Role hierarchies (Super Admin, Org Admin, HR Admin, Dept Manager, Employee) with strict server-side authorization checks.
+                Six roles, from Super Admin to Employee. Anything a role is not explicitly granted is refused.
               </p>
             </div>
           </div>
@@ -458,7 +458,7 @@ export default function LandingPage() {
             Ready to Modernize Your People Operations?
           </h2>
           <p className="mt-4 text-body text-[#c2d3e0] max-w-2xl mx-auto">
-            Get started in minutes with our enterprise multi-tenant platform. No credit card required.
+            Create an organization and try it. PeopleOS is a portfolio project, so please use made-up data.
           </p>
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-4">
             <Link
@@ -489,7 +489,7 @@ export default function LandingPage() {
                 <span className="font-bold text-sm tracking-tight text-white">PeopleOS</span>
               </div>
               <p className="text-supporting text-[#8ca3b5] leading-relaxed">
-                Next-generation enterprise people operations platform: multi-tenant, workflow automated, and AI-powered.
+                A multi-tenant HR platform built with Next.js, Prisma and PostgreSQL.
               </p>
             </div>
 
@@ -500,7 +500,7 @@ export default function LandingPage() {
               <ul className="space-y-2 text-supporting text-[#c2d3e0]">
                 <li><a href="#features" className="hover:text-[#B9E4E8]">Features</a></li>
                 <li><a href="#modules" className="hover:text-[#B9E4E8]">HR Modules</a></li>
-                <li><a href="#ai" className="hover:text-[#B9E4E8]">AI Copilot</a></li>
+                <li><a href="#ai" className="hover:text-[#B9E4E8]">Copilot</a></li>
                 <li><a href="#security" className="hover:text-[#B9E4E8]">Security</a></li>
               </ul>
             </div>
@@ -532,7 +532,7 @@ export default function LandingPage() {
 
           <div className="pt-8 border-t border-[#163854] flex flex-col sm:flex-row items-center justify-between text-supporting text-[#8ca3b5]">
             <div>
-              &copy; 2026 PeopleOS Platform Inc. All rights reserved.
+              &copy; 2026 PeopleOS. A portfolio project by Sandip Maity.
             </div>
             <div className="flex items-center gap-6 mt-4 sm:mt-0">
               <Link href="/privacy" className="hover:text-white">Privacy Policy</Link>

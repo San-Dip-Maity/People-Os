@@ -55,7 +55,7 @@ test.describe("PeopleOS Comprehensive Repair Verification", () => {
       { name: "Self-Service Portal", path: "/self-service", heading: "Employee Self-Service (ESS)" },
       { name: "Leave Management", path: "/leave", heading: "Leave & Air Entitlement Engine" },
       { name: "Holiday Calendar", path: "/holidays", heading: "Holiday Calendars & Regional Observance" },
-      { name: "Attendance & Shifts", path: "/attendance", heading: "Attendance & Shift Management" },
+      { name: "Attendance & Shifts", path: "/attendance", heading: "Attendance & Shifts" },
       { name: "Timesheets", path: "/timesheets", heading: "Timesheet & Project Allocation" },
       { name: "Payroll & Compensation", path: "/payroll", heading: "Payroll & Compensation Engine" },
       { name: "Talent & Recruitment", path: "/recruitment", heading: "Recruitment & Applicant Tracking (ATS)" },
@@ -89,8 +89,8 @@ test.describe("PeopleOS Comprehensive Repair Verification", () => {
     const orgButton = page.getByRole("button", { name: "Switch organization" });
     await orgButton.click();
     await expect(page.getByText("Select Active Organization")).toBeVisible();
-    await page.getByText("Acme Technologies India Pvt Ltd").click();
-    await expect(page.getByText("Acme Technologies India Pvt Ltd")).toBeVisible();
+    await expect(page.getByText("Acme Global Technologies (HQ)").last()).toBeVisible();
+    await orgButton.click();
 
     // 2. Notification center
     const notifButton = page.getByRole("button", { name: "View notifications" });
@@ -125,12 +125,13 @@ test.describe("PeopleOS Comprehensive Repair Verification", () => {
     // Fill form
     await page.locator('input[type="date"]').first().fill("2026-11-20");
     await page.locator('input[type="date"]').nth(1).fill("2026-11-22");
-    await page.locator("textarea").fill("Playwright Automated E2E Test Leave Request");
+    const reason = `E2E leave request ${Date.now()}`;
+    await page.locator("textarea").fill(reason);
 
     await page.getByRole("button", { name: /Submit for Approval/i }).click();
 
     // Check that request appears in table
-    await expect(page.getByText("Playwright Automated E2E Test Leave Request")).toBeVisible();
+    await expect(page.getByText(reason)).toBeVisible();
   });
 });
 
